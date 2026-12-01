@@ -1,0 +1,130 @@
+# Signs locally built toolchain archives with packslip and publishes the release.
+# The archives are built on the owner's machines (pc, the Mac) and uploaded to a
+# DRAFT release first. This workflow compiles nothing: it downloads them, signs
+# a packslip bundle with this workflow's identity, attests them, and publishes.
+# Consumers install with mise: "packslip:github.com/ray-manaloto/toolchains/<tool>".
+# Docs: https://packslip.dev/docs/publishing/ (three-job pattern keeps the
+# signing job away from release write access).
+name: publish
+
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: Tool name, e.g. clang-p2996 (the packslip project subpath)
+        required: true
+      tag:
+        description: Draft release tag, e.g. clang-p2996-v21.20261103.0
+        required: true
+      version:
+        description: Semver version recorded in the bundle, e.g. 21.20261103.0
+        required: true
+      bin:
+        description: Executables inside each archive (packslip `bin` input)
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      # GitHub lists a draft release only to tokens with push access, so staging a
+      # draft's files needs contents: write (packslip.dev/docs/publishing/).
+      contents: write
+    steps:
+      - name: Validate inputs and the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TOOL: ${{ inputs.tool }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$TOOL" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "bad tool: $TOOL" >&2; exit 1; }
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "bad version: $VERSION" >&2; exit 1; }
+          # mise derives the version from the tag; a mismatch publishes an uninstallable release.
+          [[ "$TAG" == "${TOOL}-v${VERSION}" ]] || { echo "tag must be ${TOOL}-v${VERSION}, got $TAG" >&2; exit 1; }
+          read -r draft target < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish --jq '"\(.isDraft) \(.targetCommitish)"')
+          [[ "$draft" == true ]] || { echo "$TAG is not a draft" >&2; exit 1; }
+          # The signed source commit must be the commit the tag will point at.
+          [[ "$target" == "$GITHUB_SHA" ]] || { echo "draft target $target != workflow commit $GITHUB_SHA; run: gh release edit $TAG --target $GITHUB_SHA" >&2; exit 1; }
+      - name: Download the draft release's archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TOOL: ${{ inputs.tool }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for os_arch in linux-amd64 linux-arm64 darwin-arm64; do
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern "${TOOL}-*-${os_arch}.tar.zst" || true
+          done
+          ls -l dist
+          test -n "$(ls dist)"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  packslip:
+    needs: stage
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # cannot change the release
+      id-token: write # sign with this workflow's identity
+      attestations: write # attest the archives
+    outputs:
+      bundle-name: ${{ steps.name.outputs.file }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dist
+          path: dist
+      - uses: jdx/packslip@85105b1b987eb6f1e7c90e8a7bb84ac204370749 # v1.11.6
+        id: packslip
+        with:
+          project: github.com/${{ github.repository }}/${{ inputs.tool }}
+          artifacts: dist/*.tar.zst
+          tag: ${{ inputs.tag }}
+          version: ${{ inputs.version }}
+          commit: ${{ github.sha }}
+          bin: ${{ inputs.bin }}
+          upload: false
+      - id: name
+        env:
+          BUNDLE: ${{ steps.packslip.outputs.bundle }}
+        run: echo "file=$(basename "$BUNDLE")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: packslip-bundle
+          path: ${{ steps.packslip.outputs.bundle }}
+          if-no-files-found: error
+
+  publish:
+    needs: packslip
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # upload the bundle and publish the release
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: packslip-bundle
+          path: packslip
+      - name: Upload the signed bundle and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          FILE: ${{ needs.packslip.outputs.bundle-name }}
+        run: |
+          set -euo pipefail
+          test -f "packslip/$FILE"
+          gh release upload "$TAG" "packslip/$FILE" --repo "$GITHUB_REPOSITORY" --clobber
+          # --latest=false: in a multi-tool repo, mise then picks the highest signed version.
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false
