@@ -1,0 +1,60 @@
+# Every pin of the clang-p2996 recipe, shared by all platforms. The scripts read
+# this file with `python3 -I` (tomllib, Python 3.11 or newer); nothing else
+# hard-codes a commit, version or checksum.
+
+[tool]
+name = "clang-p2996"
+# <llvm-major>.<upstream commit date>.<rebuild>; the release tag is clang-p2996-v<version>.
+version = "21.20261103.0"
+# Executables packslip puts on PATH (the publish workflow's `bin` input). Each
+# name must resolve to exactly one shallowest match inside every archive;
+# manifest.py checks that before anything is uploaded.
+bin = [
+  "clang",
+  "clang++",
+  "clangd",
+  "clang-tidy",
+  "clang-format",
+  "lldb",
+  "lldb-dap",
+  "include-what-you-use",
+  "flang",
+  "mlir-opt",
+  "opt",
+  "llvm-bolt",
+]
+
+[source]
+# bloomberg/clang-p2996, branch p2996.
+repository = "https://github.com/bloomberg/clang-p2996"
+commit = "562409c7942690d59ea470762515f88f24b16e23"
+
+[iwyu]
+# include-what-you-use 0.25, the clang_21 branch head (matches p2996's clang 21).
+# Built inside the LLVM tree as an external project (LLVM_EXTERNAL_PROJECTS).
+repository = "https://github.com/include-what-you-use/include-what-you-use"
+version = "0.25"
+commit = "791e69ea4662cb3e74e8128fd5fd69bd7f4ea6b3"
+
+[bootstrap]
+# Linux builds run in a container. The base image and the official LLVM release
+# tarball that compiles LLVM are both pinned by digest.
+image = "ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd"
+llvm_version = "23.1.7"
+
+[bootstrap.llvm_amd64]
+asset = "LLVM-23.1.7-Linux-X64.tar.zst"
+sha256 = "bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0"
+
+[bootstrap.llvm_arm64]
+asset = "LLVM-23.1.7-Linux-ARM64.tar.zst"
+sha256 = "c857d14fc85529a275f37299592886b6e15054200c33694527a07f34fc216260"
+
+[darwin]
+# Command Line Tools Python that lldb's scripting links against; every Mac with
+# the Command Line Tools has it, so no libpython is bundled.
+python_framework = "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9"
+python_executable = "bin/python3.9"
+deployment_target = "15.0"
+# Stable SDK path on a host and in a Tart VM; clang's config file points -isysroot here.
+runtime_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
