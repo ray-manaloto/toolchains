@@ -39,6 +39,11 @@ lock_dir() {
   trap 'rm -rf "$_LOCK_DIR"' EXIT
 }
 
+# positive_int <option> <value>: a plain decimal integer >= 1.
+positive_int() {
+  [[ "$2" =~ ^[1-9][0-9]*$ ]] || die "$1 needs a positive whole number, got '$2'"
+}
+
 # fetch_pinned <dir> <repository> <commit> [patch...]: leave <dir> at exactly
 # that commit plus the patches. A missing <dir> is built in a uniquely named
 # sibling and moved into place only when complete, so an interrupted run is
@@ -49,13 +54,13 @@ fetch_pinned() {
   [[ ! -e "$dir" || -d "$dir/.git" ]] || die "$dir exists but is not a git checkout: remove it or use a fresh --work"
   if [[ ! -d "$dir/.git" ]]; then
     tmp="$(mktemp -d "$dir.partial.XXXXXX")" || die "cannot create a staging directory next to $dir"
+    # Explicit exits: errexit is off inside a subshell that an `if` tests.
     if ! (
-      set -e
-      git init -q "$tmp"
-      git -C "$tmp" fetch -q --depth 1 "$repo" "$commit"
-      git -C "$tmp" checkout -q FETCH_HEAD
+      git init -q "$tmp" || exit 1
+      git -C "$tmp" fetch -q --depth 1 "$repo" "$commit" || exit 1
+      git -C "$tmp" checkout -q FETCH_HEAD || exit 1
       for patch in "$@"; do
-        git -C "$tmp" apply --unidiff-zero "$patch"
+        git -C "$tmp" apply --unidiff-zero "$patch" || exit 1
         echo "applied $(basename "$patch")"
       done
     ); then
@@ -149,10 +154,15 @@ write_linux_cfg_files() {
 }
 
 # recipe_fingerprint <os>: digest of the inputs a build consumed (pins.toml and
-# the common plus <os> patches). The build scripts record it beside the prefix
+# the build scripts and Dockerfile for <os>, and the common plus <os> patches). The build scripts record it beside the prefix
 # and pack.sh refuses a prefix whose record is missing or stale, so a manifest
 # never attributes new pins to binaries built from old ones.
 recipe_fingerprint() {
-  cat "$HERE/pins.toml" "$HERE"/patches/common/*.patch "$HERE/patches/$1"/*.patch |
+  local build_files=("$HERE/lib.sh")
+  case "$1" in
+    linux) build_files+=("$HERE/Dockerfile" "$HERE/container-build.sh") ;;
+    darwin) build_files+=("$HERE/build-darwin.sh") ;;
+  esac
+  cat "$HERE/pins.toml" "${build_files[@]}" "$HERE"/patches/common/*.patch "$HERE/patches/$1"/*.patch |
     python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }

@@ -52,7 +52,7 @@ def resolve_bins(members: list[str], bins: list[str]) -> dict[str, str]:
 def resolve_link(seen: str, linkname: str, dirs: set):
     """Where a symlink at `seen` points, walking components: every intermediate one
     must be a real directory in the archive. None if it cannot be followed."""
-    if linkname.startswith("/"):
+    if linkname.startswith("/") or linkname.endswith(("/", "/.", "/..")) or linkname in (".", ".."):
         return None
     cur = posixpath.dirname(seen)
     parts = [p for p in linkname.split("/") if p not in ("", ".")]

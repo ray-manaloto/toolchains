@@ -51,7 +51,10 @@ while [[ $# -gt 0 ]]; do
     *) die "unknown argument $1" ;;
   esac
 done
+positive_int --jobs "$jobs"
+positive_int --link-jobs "$link_jobs"
 flang_jobs="${flang_jobs:-$((jobs / 4 > 0 ? jobs / 4 : 1))}"
+positive_int --flang-jobs "$flang_jobs"
 
 case "$(docker version --format '{{.Server.Arch}}')" in
   amd64 | x86_64) arch=amd64 ;;
@@ -65,7 +68,9 @@ work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
 [[ "$out/" != "$work/"* && "$work/" != "$out/"* ]] || die "--out and --work must not be inside one another"
 
 # Pins come from pins.toml; the Dockerfile holds none.
-docker build --platform "linux/$arch" -t "$image" \
+iid="$(mktemp -t clang-p2996-iid.XXXXXX)"
+trap 'rm -f "$iid"' EXIT
+docker build --platform "linux/$arch" -t "$image" --iidfile "$iid" \
   --build-arg "BASE_IMAGE=$(pin bootstrap.image)" \
   --build-arg "LLVM_VER=$(pin bootstrap.llvm_version)" \
   --build-arg "LLVM_ASSET=$(pin "bootstrap.llvm_$arch.asset")" \
@@ -75,9 +80,12 @@ docker build --platform "linux/$arch" -t "$image" \
 limits=()
 [[ -z "$memory" ]] || limits=(--memory "$memory" --memory-swap "$memory")
 # container=docker marks the environment for the tools inside; no extra privileges.
-docker run --rm --init -e container=docker -e "BUILD_KEY=$(docker image inspect -f '{{.Id}}' "$image" | sed 's/^sha256://' | cut -c1-12)" ${limits[@]+"${limits[@]}"} \
+# Run the image id this invocation built, not the tag another build may move.
+image_id="$(cat "$iid")"
+[[ "$image_id" == sha256:* ]] || die "docker build did not report an image id"
+docker run --rm --init -e container=docker -e "BUILD_KEY=${image_id#sha256:}" ${limits[@]+"${limits[@]}"} \
   --user "$(id -u):$(id -g)" \
   -v "$work:/work" -v "$out:/out" -v "$HERE:/recipe:ro" \
-  "$image" /recipe/container-build.sh \
+  "$image_id" /recipe/container-build.sh \
   --jobs "$jobs" --link-jobs "$link_jobs" --flang-jobs "$flang_jobs" ${configure_only:+"$configure_only"} \
   </dev/null
