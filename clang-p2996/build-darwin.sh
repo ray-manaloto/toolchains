@@ -65,6 +65,7 @@ runtime_sdk="$(pin darwin.runtime_sdk)"
 mkdir -p "$work" "$out"
 # Absolute paths: CMake resolves a relative prefix or source dir against the build tree.
 work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
+[[ "$out/" != "$work/"* && "$work/" != "$out/"* ]] || die "--out and --work must not be inside one another"
 # The build tree is keyed by the compiler in use: ninja does not notice a changed
 # compiler at an unchanged path.
 build="$work/build-$("$(xcrun -f clang)" --version | cksum | cut -d" " -f1)"
@@ -121,7 +122,10 @@ fi
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
 rm -rf "$prefix"
 mkdir -p "$prefix"
+# Nested builtins/runtimes builds are separate cmake --build runs: pass the limit on.
+export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 nice -n 15 ninja -C "$build" -j"$jobs" install
+recipe_fingerprint darwin >"$prefix.recipe-sha256"
 
 # Installing rewrites debugserver's rpaths after it was signed, which breaks
 # the signature: sign it again.

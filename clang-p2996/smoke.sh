@@ -48,7 +48,14 @@ own_libcxx() { # the binary must find the prefix's libc++ (rpath on macOS, ldd o
     otool -L ./refl | grep -q '@rpath/libc++\.1\.dylib' || return 1
     loaded="$(otool -l ./refl | grep -A2 LC_RPATH | grep -m1 ' path ')"
   else
-    loaded="$(ldd ./refl | grep -m1 'libc++\.so')"
+    # libc++ must be loaded; libc++abi and libunwind, when loaded, must be the
+    # prefix's too, or a host copy could mask an incomplete archive.
+    local lib line
+    loaded="$(ldd ./refl | grep -m1 'libc++\.so')" || return 1
+    for lib in 'libc++abi\.so' 'libunwind\.so'; do
+      line="$(ldd ./refl | grep -m1 "$lib" || true)"
+      [[ -z "$line" || "$line" == *"$prefix"* ]] || return 1
+    done
   fi && echo "$loaded" && [[ "$loaded" == *"$prefix"* ]]
 }
 asan() {

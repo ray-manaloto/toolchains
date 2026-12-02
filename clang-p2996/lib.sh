@@ -38,6 +38,7 @@ export ARCHIVE_STEM
 fetch_pinned() {
   local dir="$1" repo="$2" commit="$3" patch
   shift 3
+  [[ ! -e "$dir" || -d "$dir/.git" ]] || die "$dir exists but is not a git checkout: remove it or use a fresh --work"
   if [[ ! -d "$dir/.git" ]]; then
     rm -rf "$dir.partial"
     git init -q "$dir.partial"
@@ -130,4 +131,13 @@ write_linux_cfg_files() {
   for drv in clang clang++ flang; do
     printf '%s\n' "\$-Wl,-rpath,<CFGDIR>/../lib/$triple" >"$prefix/bin/$triple-$drv.cfg"
   done
+}
+
+# recipe_fingerprint <os>: digest of the inputs a build consumed (pins.toml and
+# the common plus <os> patches). The build scripts record it beside the prefix
+# and pack.sh refuses a prefix whose record is missing or stale, so a manifest
+# never attributes new pins to binaries built from old ones.
+recipe_fingerprint() {
+  cat "$HERE/pins.toml" "$HERE"/patches/common/*.patch "$HERE/patches/$1"/*.patch |
+    python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }

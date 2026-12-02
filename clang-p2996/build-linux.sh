@@ -62,6 +62,7 @@ image="clang-p2996-build:$arch"
 mkdir -p "$work" "$out"
 # Absolute paths: docker reads a bare name as a volume, and bind mounts need them.
 work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
+[[ "$out/" != "$work/"* && "$work/" != "$out/"* ]] || die "--out and --work must not be inside one another"
 
 # Pins come from pins.toml; the Dockerfile holds none.
 docker build --platform "linux/$arch" -t "$image" \

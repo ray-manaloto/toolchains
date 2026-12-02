@@ -18,6 +18,9 @@ esac
 stem="$ARCHIVE_STEM-$platform"
 [[ "$(basename "$prefix")" == "$stem" ]] || die "prefix directory must be named $stem, got $(basename "$prefix")"
 [[ -x "$prefix/bin/clang" ]] || die "$prefix is not an install prefix"
+recipe_os="${platform%%-*}"
+[[ "$(cat "$prefix.recipe-sha256" 2>/dev/null)" == "$(recipe_fingerprint "$recipe_os")" ]] ||
+  die "$prefix was not built by this version of the recipe (pins or patches changed, or no record): rebuild it"
 mkdir -p "$out"
 stage="$(mktemp -d "$out/.stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT

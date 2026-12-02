@@ -84,7 +84,10 @@ fi
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
 rm -rf "$prefix"
 mkdir -p "$prefix"
+# Nested builtins/runtimes builds are separate cmake --build runs: pass the limit on.
+export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 ninja -C "$build" -j"$jobs" install
+recipe_fingerprint linux >"$prefix.recipe-sha256"
 sccache --show-stats
 write_linux_cfg_files "$prefix" "$("$prefix/bin/clang" -print-target-triple)"
 
