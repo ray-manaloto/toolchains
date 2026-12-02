@@ -33,10 +33,11 @@ export ARCHIVE_STEM
 
 # lock_dir <dir> <what>: take an exclusive lock (a directory) until this
 # process exits, so two builds cannot share a work or output directory.
+_LOCK_DIRS=()
 lock_dir() {
   mkdir "$1" 2>/dev/null || die "$2 is in use by another build (remove $1 if none is running)"
-  _LOCK_DIR="$1"
-  trap 'rm -rf "$_LOCK_DIR"' EXIT
+  _LOCK_DIRS+=("$1")
+  trap 'rm -rf "${_LOCK_DIRS[@]}"' EXIT
 }
 
 # positive_int <option> <value>: a plain decimal integer >= 1.
@@ -160,7 +161,7 @@ write_linux_cfg_files() {
 recipe_fingerprint() {
   local build_files=("$HERE/lib.sh")
   case "$1" in
-    linux) build_files+=("$HERE/Dockerfile" "$HERE/container-build.sh") ;;
+    linux) build_files+=("$HERE/Dockerfile" "$HERE/build-linux.sh" "$HERE/container-build.sh") ;;
     darwin) build_files+=("$HERE/build-darwin.sh") ;;
   esac
   cat "$HERE/pins.toml" "${build_files[@]}" "$HERE"/patches/common/*.patch "$HERE/patches/$1"/*.patch |

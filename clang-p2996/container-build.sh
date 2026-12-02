@@ -101,4 +101,4 @@ write_linux_cfg_files "$prefix" "$("$prefix/bin/clang" -print-target-triple)"
 
 "$HERE/smoke.sh" "$prefix"
 printf '%s\n' "$recipe_fp" >"$prefix.recipe-sha256"
-"$HERE/pack.sh" "$platform" "$prefix" "$out"
+RECIPE_WORK_LOCKED=1 "$HERE/pack.sh" "$platform" "$prefix" "$out"

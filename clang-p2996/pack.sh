@@ -18,6 +18,12 @@ esac
 stem="$ARCHIVE_STEM-$platform"
 [[ "$(basename "$prefix")" == "$stem" ]] || die "prefix directory must be named $stem, got $(basename "$prefix")"
 [[ -x "$prefix/bin/clang" ]] || die "$prefix is not an install prefix"
+# Hold the build's work lock from validation through archiving so a rebuild cannot
+# replace the prefix underneath; a build that already holds it sets RECIPE_WORK_LOCKED.
+work_dir="$(dirname "$(dirname "$prefix")")"
+if [[ -z "${RECIPE_WORK_LOCKED:-}" && "$(basename "$(dirname "$prefix")")" == prefix ]]; then
+  lock_dir "$work_dir/.lock" "$work_dir"
+fi
 recipe_os="${platform%%-*}"
 want="$(recipe_fingerprint "$recipe_os")" || die "cannot read the recipe inputs"
 have="$(cat "$prefix.recipe-sha256" 2>/dev/null)" || have=""
@@ -28,7 +34,7 @@ out="$(cd "$out" && pwd -P)" prefix_real="$(cd "$prefix" && pwd -P)"
 [[ "$out/" != "$prefix_real/"* ]] || die "the output directory must not be inside the prefix"
 lock_dir "$out/.pack-$stem.lock" "$out/$stem"
 stage="$(mktemp -d "$out/.stage.XXXXXX")"
-trap 'rm -rf "$stage" "$_LOCK_DIR"' EXIT
+trap 'rm -rf "$stage" "${_LOCK_DIRS[@]}"' EXIT
 archive="$stage/$stem.tar.zst"
 
 if [[ "$(tar --version 2>&1)" == *'GNU tar'* ]]; then

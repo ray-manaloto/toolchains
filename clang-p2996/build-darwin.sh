@@ -161,4 +161,4 @@ printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../l
 
 "$HERE/smoke.sh" "$prefix"
 printf '%s\n' "$recipe_fp" >"$prefix.recipe-sha256"
-"$HERE/pack.sh" darwin-arm64 "$prefix" "$out"
+RECIPE_WORK_LOCKED=1 "$HERE/pack.sh" darwin-arm64 "$prefix" "$out"
