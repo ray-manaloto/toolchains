@@ -24,6 +24,8 @@ have="$(cat "$prefix.recipe-sha256" 2>/dev/null)" || have=""
 [[ -n "$have" && "$have" == "$want" ]] ||
   die "$prefix was not built by this version of the recipe (pins or patches changed, or no record): rebuild it"
 mkdir -p "$out"
+out="$(cd "$out" && pwd -P)" prefix_real="$(cd "$prefix" && pwd -P)"
+[[ "$out/" != "$prefix_real/"* ]] || die "the output directory must not be inside the prefix"
 lock_dir "$out/.pack-$stem.lock" "$out/$stem"
 stage="$(mktemp -d "$out/.stage.XXXXXX")"
 trap 'rm -rf "$stage" "$_LOCK_DIR"' EXIT

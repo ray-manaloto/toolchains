@@ -52,7 +52,6 @@ esac
 platform="linux-$arch"
 name="$ARCHIVE_STEM-$platform"
 prefix="$work/prefix/$name"
-mkdir -p "$prefix"
 
 lock_dir "$work/.lock" "$work"
 # Snapshot what this build consumes; recorded only once the install passed smoke.
@@ -85,12 +84,12 @@ fi
 # A fresh prefix, so nothing from an earlier configuration is packed. Only a
 # real directory this script made is removed, never one behind a symlink.
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
-# The prefix is deleted only inside a directory this recipe created (marker), so
-# a toolchain someone installed or extracted by hand is never removed.
-[[ ! -e "$prefix" || -f "$work/prefix/.recipe-owned" ]] ||
+# This exact prefix is deleted only if this recipe created it (marker beside it),
+# so a toolchain someone installed or extracted by hand is never removed.
+[[ ! -e "$prefix" || -f "$prefix.recipe-owned" ]] ||
   die "$prefix exists but was not created by this recipe: move it or use a fresh --work"
 mkdir -p "$work/prefix"
-: >"$work/prefix/.recipe-owned"
+: >"$prefix.recipe-owned"
 rm -f "$prefix.recipe-sha256" # no record while the install is incomplete
 rm -rf "$prefix"
 mkdir -p "$prefix"

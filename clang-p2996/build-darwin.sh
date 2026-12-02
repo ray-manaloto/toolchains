@@ -68,7 +68,7 @@ runtime_sdk="$(pin darwin.runtime_sdk)"
 mkdir -p "$work" "$out"
 # Absolute paths: CMake resolves a relative prefix or source dir against the build tree.
 work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
-[[ "$work" != *[[:space:]]* ]] || die "--work must not contain whitespace (LLVM's nested runtimes install script cannot take it)"
+[[ "$work" != *[[:space:]]* && "$work" != *,* ]] || die "--work must not contain whitespace or commas (LLVM's runtimes install script and the generated -Wl, driver configs cannot take them)"
 [[ "$out/" != "$work/"* && "$work/" != "$out/"* ]] || die "--out and --work must not be inside one another"
 # The build tree is keyed by the compiler in use: ninja does not notice a changed
 # compiler at an unchanged path.
@@ -127,12 +127,12 @@ fi
 # A fresh prefix, so nothing from an earlier configuration is packed. Only a
 # real directory this script made is removed, never one behind a symlink.
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
-# The prefix is deleted only inside a directory this recipe created (marker), so
-# a toolchain someone installed or extracted by hand is never removed.
-[[ ! -e "$prefix" || -f "$work/prefix/.recipe-owned" ]] ||
+# This exact prefix is deleted only if this recipe created it (marker beside it),
+# so a toolchain someone installed or extracted by hand is never removed.
+[[ ! -e "$prefix" || -f "$prefix.recipe-owned" ]] ||
   die "$prefix exists but was not created by this recipe: move it or use a fresh --work"
 mkdir -p "$work/prefix"
-: >"$work/prefix/.recipe-owned"
+: >"$prefix.recipe-owned"
 rm -f "$prefix.recipe-sha256" # no record while the install is incomplete
 rm -rf "$prefix"
 mkdir -p "$prefix"

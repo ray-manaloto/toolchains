@@ -54,9 +54,9 @@ own_libcxx() { # the binary must find the prefix's libc++ (rpath on macOS, ldd o
     loaded="$(ldd ./refl | grep -m1 'libc++\.so')" || return 1
     for lib in 'libc++abi\.so' 'libunwind\.so'; do
       line="$(ldd ./refl | grep -m1 "$lib" || true)"
-      [[ -z "$line" || "$line" == *"$prefix"* ]] || return 1
+      [[ -z "$line" || "$line" == *"$prefix/"* ]] || return 1
     done
-  fi && echo "$loaded" && [[ "$loaded" == *"$prefix"* ]]
+  fi && echo "$loaded" && [[ "$loaded" == *"$prefix/"* ]]
 }
 asan() {
   printf 'int main() { int *p = new int[2]; delete[] p; return p[1]; }\n' >uaf.cpp &&
@@ -75,7 +75,7 @@ iostream() {
     "$bin/clang++" -std=c++26 io.cpp -o io &&
     ./io | grep -qx 'iostream ok'
 }
-iwyu() { "$bin/include-what-you-use" --version | grep -F "$iwyu_version"; }
+iwyu() { "$bin/include-what-you-use" --version | grep -E "(^| )${iwyu_version//./\\.}( |\$)"; }
 tools() {
   "$bin/clangd" --version &&
     "$bin/clang-tidy" --version &&

@@ -43,7 +43,7 @@ Prerequisites: Docker (a daemon on the same machine) and Python 3.11+ for Linux;
 
 ### Handing the archives to publish.yml
 
-1. Create a draft release `clang-p2996-v<version>` (the tag is `<tool>-v<version>`) and upload all three `*.tar.zst` archives from `--out`. `pins.toml` holds the version of the first release, `21.20261103.0`, which is already published; `publish.yml` only accepts a draft, so a rebuild of the same pins needs a new, unused version (for example `21.20261103.1`; it is only a publish input) and its own tag. Use that version and tag in the commands below. The manifests are build records and need not be uploaded.
+1. Create a draft release `clang-p2996-v<version>` (the tag is `<tool>-v<version>`) and upload all three `*.tar.zst` archives. Build all three from the same checkout of this repository into a fresh `--out` per release (each manifest records the pins and patch hashes it was built with; they must agree), so a release never mixes recipe revisions. `pins.toml` holds the version of the first release, `21.20261103.0`, which is already published; `publish.yml` only accepts a draft, so a rebuild of the same pins needs a new, unused version (for example `21.20261103.1`; it is only a publish input) and its own tag. Use that version and tag in the commands below. The manifests are build records and need not be uploaded.
 2. Point the draft at the commit that will run the workflow: `gh release edit <tag> --target <sha-of-main>`.
 3. Run the workflow from `main` with inputs `tool=clang-p2996`, `tag=<tag>`, `version=<version>` and `bin` set to the space-separated `bin` list in `pins.toml`:
 
