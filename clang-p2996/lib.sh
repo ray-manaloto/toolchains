@@ -31,18 +31,25 @@ TOOL="$(pin tool.name)"
 ARCHIVE_STEM="$TOOL-${COMMIT:0:8}"
 export ARCHIVE_STEM
 
-# fetch_pinned <dir> <repository> <commit>: shallow-fetch exactly one commit.
-# Prints "fresh" on stdout when it had to create the checkout.
+# fetch_pinned <dir> <repository> <commit> [patch...]: leave <dir> at exactly
+# that commit plus the patches. A missing <dir> is built next to it as
+# <dir>.partial and moved into place only when complete, so an interrupted run
+# is retried by running again (a stale .partial is discarded).
 fetch_pinned() {
-  local dir="$1" repo="$2" commit="$3" fresh=no
+  local dir="$1" repo="$2" commit="$3" patch
+  shift 3
   if [[ ! -d "$dir/.git" ]]; then
-    git init -q "$dir"
-    git -C "$dir" fetch -q --depth 1 "$repo" "$commit"
-    git -C "$dir" checkout -q FETCH_HEAD
-    fresh=yes
+    rm -rf "$dir.partial"
+    git init -q "$dir.partial"
+    git -C "$dir.partial" fetch -q --depth 1 "$repo" "$commit"
+    git -C "$dir.partial" checkout -q FETCH_HEAD
+    for patch in "$@"; do
+      git -C "$dir.partial" apply --unidiff-zero "$patch"
+      echo "applied $(basename "$patch")"
+    done
+    mv "$dir.partial" "$dir"
   fi
   [[ "$(git -C "$dir" rev-parse HEAD)" == "$commit" ]] || die "$dir is not at $commit"
-  echo "$fresh"
 }
 
 # prepare_sources <work dir> <patch dir>...
@@ -52,7 +59,7 @@ fetch_pinned() {
 # trusted: LLVM_FORCE_VC_REVISION stamps the commit into `--version`, so the
 # tree must be that commit plus those patches or the build stops.
 prepare_sources() {
-  local work="$1" fresh p f idx want have status
+  local work="$1" p f idx want have status
   shift
   local -a patches=()
   for p in "$@"; do
@@ -62,13 +69,7 @@ prepare_sources() {
     done
   done
   mkdir -p "$work"
-  fresh="$(fetch_pinned "$work/src" "$(pin source.repository)" "$COMMIT")"
-  if [[ "$fresh" == yes ]]; then
-    for p in "${patches[@]}"; do
-      git -C "$work/src" apply --unidiff-zero "$p"
-      echo "applied $(basename "$p")"
-    done
-  fi
+  fetch_pinned "$work/src" "$(pin source.repository)" "$COMMIT" "${patches[@]}"
   # Expected tree: the commit plus the patches, built in a scratch index.
   # Actual tree: everything in the working directory.
   idx="$(mktemp -d)"
@@ -84,7 +85,9 @@ prepare_sources() {
   [[ "$want" == "$have" ]] || die "$work/src differs from $COMMIT plus the ${#patches[@]} patches"
 
   fetch_pinned "$work/iwyu" "$(pin iwyu.repository)" "$IWYU_COMMIT" >/dev/null
-  status="$(git -C "$work/iwyu" status --porcelain)" || die "git cannot read $work/iwyu"
+  # Untracked files of any kind, and ignored mapping files (*.imp are installed).
+  status="$(git -C "$work/iwyu" status --porcelain --untracked-files=all)" || die "git cannot read $work/iwyu"
+  status+="$(git -C "$work/iwyu" ls-files --others --ignored --exclude-standard -- "*.imp")" || die "git cannot read $work/iwyu"
   [[ -z "$status" ]] || die "$work/iwyu is not a clean checkout of $IWYU_COMMIT"
 }
 

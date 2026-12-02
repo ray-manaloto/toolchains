@@ -58,4 +58,4 @@ Prerequisites: Docker (a daemon on the same machine) and Python 3.11+ for Linux;
 - Linux bootstraps with an official LLVM release tarball pinned by sha256 in `pins.toml`, on an Ubuntu base pinned by digest; no compiler comes from a package repository.
 - Clang config files next to the driver add link-only, config-relative rpaths, so programs built with the extracted archive find its libc++ and libunwind with no flags.
 - macOS targets 15.0, links lldb's Python against the Command Line Tools framework (so no libpython is bundled), and re-signs `debugserver` after install.
-- Known gaps: zstd, libxml2 and libedit are off in the macOS build, and MLIR Python bindings are off everywhere.
+- Known gaps: zstd is off in the macOS build, LLVM itself is built without libxml2 and libedit there (lldb still links the SDK's own copies), and MLIR Python bindings are off everywhere.

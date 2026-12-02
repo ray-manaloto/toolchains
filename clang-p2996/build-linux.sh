@@ -74,7 +74,7 @@ docker build --platform "linux/$arch" -t "$image" \
 limits=()
 [[ -z "$memory" ]] || limits=(--memory "$memory" --memory-swap "$memory")
 # container=docker marks the environment for the tools inside; no extra privileges.
-docker run --rm --init -e container=docker ${limits[@]+"${limits[@]}"} \
+docker run --rm --init -e container=docker -e "BUILD_KEY=$(docker image inspect -f '{{.Id}}' "$image" | sed 's/^sha256://' | cut -c1-12)" ${limits[@]+"${limits[@]}"} \
   --user "$(id -u):$(id -g)" \
   -v "$work:/work" -v "$out:/out" -v "$HERE:/recipe:ro" \
   "$image" /recipe/container-build.sh \

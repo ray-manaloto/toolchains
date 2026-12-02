@@ -50,8 +50,9 @@ for tool in cmake ninja swig zstd git xcrun codesign; do
   command -v "$tool" >/dev/null || die "$tool not found on PATH"
 done
 identity="${LLDB_CODESIGN_IDENTITY:-lldb_codesign}"
-security find-identity -p codesigning | grep -Fq "\"$identity\"" ||
-  die "code-signing certificate '$identity' not found in the keychain (README: Code-signing identity for lldb)"
+identities="$(security find-identity -v -p codesigning)" || die "security find-identity failed"
+grep -Fq "\"$identity\"" <<<"$identities" ||
+  die "no valid code-signing identity '$identity' in the keychain (README: Code-signing identity for lldb)"
 
 framework="$(pin darwin.python_framework)"
 python="$framework/$(pin darwin.python_executable)"
@@ -64,11 +65,15 @@ runtime_sdk="$(pin darwin.runtime_sdk)"
 mkdir -p "$work" "$out"
 # Absolute paths: CMake resolves a relative prefix or source dir against the build tree.
 work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
+# The build tree is keyed by the compiler in use: ninja does not notice a changed
+# compiler at an unchanged path.
+build="$work/build-$("$(xcrun -f clang)" --version | cksum | cut -d" " -f1)"
 name="$ARCHIVE_STEM-darwin-arm64"
 prefix="$work/prefix/$name"
 prepare_sources "$work" "$HERE/patches/common" "$HERE/patches/darwin"
 
-launcher=()
+# sccache when present; otherwise clear any launcher cached in a reused build tree.
+launcher=(-DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=)
 if command -v sccache >/dev/null; then
   launcher=(-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache)
 fi
@@ -81,9 +86,9 @@ load_common_cmake_args "$work" "$prefix"
 # Python for lldb is the Command Line Tools framework (never a Homebrew or
 # mise Python), found by root dir with frameworks disabled, and its directory
 # is on the install rpath so liblldb loads it on any Mac with the tools.
-nice -n 15 cmake -S "$work/src/llvm" -B "$work/build" "${COMMON_CMAKE_ARGS[@]}" \
+nice -n 15 cmake -S "$work/src/llvm" -B "$build" "${COMMON_CMAKE_ARGS[@]}" \
   -DCMAKE_C_COMPILER="$(xcrun -f clang)" -DCMAKE_CXX_COMPILER="$(xcrun -f clang++)" \
-  ${launcher[@]+"${launcher[@]}"} \
+  "${launcher[@]}" \
   -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
   -DCMAKE_OSX_ARCHITECTURES=arm64 "-DCMAKE_OSX_DEPLOYMENT_TARGET=$target" "-DCMAKE_OSX_SYSROOT=$sdk" \
   "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local" \
@@ -116,7 +121,7 @@ fi
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
 rm -rf "$prefix"
 mkdir -p "$prefix"
-nice -n 15 ninja -C "$work/build" -j"$jobs" install
+nice -n 15 ninja -C "$build" -j"$jobs" install
 
 # Installing rewrites debugserver's rpaths after it was signed, which breaks
 # the signature: sign it again.

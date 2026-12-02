@@ -23,7 +23,7 @@ stage="$(mktemp -d "$out/.stage.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 archive="$stage/$stem.tar.zst"
 
-if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+if [[ "$(tar --version 2>&1)" == *'GNU tar'* ]]; then
   owner=(--sort=name --owner=0 --group=0 --numeric-owner)
 else # bsdtar (macOS); COPYFILE_DISABLE keeps AppleDouble ._ files out
   owner=(--uid 0 --gid 0 --uname root --gname root --numeric-owner)
@@ -34,6 +34,7 @@ tar -C "$(dirname "$prefix")" "${owner[@]}" -cf - "$stem" | zstd -19 -T0 -q -f -
 # The archive is the unit that gets signed: check it before anything uploads it,
 # and only then replace the files a previous run left in <out>.
 python3 -I "$HERE/manifest.py" "$platform" "$archive" "$stage/$stem.manifest.json"
+rm -f "$out/$stem.manifest.json" # an interrupted replace leaves no manifest, never a stale one
 mv -f "$archive" "$out/$stem.tar.zst"
 mv -f "$stage/$stem.manifest.json" "$out/$stem.manifest.json"
 ls -l "$out/$stem.tar.zst" "$out/$stem.manifest.json"

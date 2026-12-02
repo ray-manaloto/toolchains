@@ -49,6 +49,24 @@ def resolve_bins(members: list[str], bins: list[str]) -> dict[str, str]:
     return found
 
 
+def check_runnable(name: str, path: str, entries: dict) -> None:
+    """Follow links inside the archive; the end must be an executable regular file."""
+    seen = path
+    for _ in range(20):
+        kind, linkname, mode = entries.get(seen, (None, "", 0))
+        if kind == tarfile.SYMTYPE:
+            seen = posixpath.normpath(posixpath.join(posixpath.dirname(seen), linkname))
+        elif kind == tarfile.LNKTYPE:
+            seen = linkname
+        elif kind in (tarfile.REGTYPE, tarfile.AREGTYPE):
+            if not mode & 0o111:
+                raise SystemExit(f"FAIL: bin {name!r} ({path}) ends at {seen}, which is not executable")
+            return
+        else:
+            raise SystemExit(f"FAIL: bin {name!r} ({path}) does not resolve to a file inside the archive (stopped at {seen})")
+    raise SystemExit(f"FAIL: bin {name!r} ({path}) is a link loop")
+
+
 def main() -> None:
     platform, archive, manifest = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
     pins = tomllib.loads((here / "pins.toml").read_text())
@@ -56,13 +74,14 @@ def main() -> None:
     if archive.name != f"{stem}.tar.zst":
         raise SystemExit(f"FAIL: archive must be named {stem}.tar.zst, got {archive.name}")
 
-    files, tops = [], set()
+    files, tops, entries = [], set(), {}
     zstd = subprocess.Popen(["zstd", "-dc", str(archive)], stdout=subprocess.PIPE)
     with tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
         for m in tar:
             tops.add(m.name.split("/")[0])
             if m.isfile() or m.issym() or m.islnk():
                 files.append(m.name)
+                entries[m.name] = (m.type, m.linkname, m.mode)
         while zstd.stdout.read(1 << 20):  # tar stops at its end marker; zstd may still be writing padding
             pass
     if zstd.wait() != 0:
@@ -70,6 +89,8 @@ def main() -> None:
     if tops != {stem}:
         raise SystemExit(f"FAIL: top-level entries must be exactly {stem}, got {sorted(tops)}")
     bins = resolve_bins(files, pins["tool"]["bin"])
+    for name, path in bins.items():
+        check_runnable(name, path, entries)
 
     patches = {}
     for p in sorted((here / "patches").glob("*/*.patch")):

@@ -38,6 +38,9 @@ done
 : "${jobs:?--jobs}" "${link_jobs:?--link-jobs}" "${flang_jobs:?--flang-jobs}"
 
 work=/work out=/out
+# The build tree is keyed by the build image (set by build-linux.sh): ninja does
+# not notice a changed compiler at an unchanged path. sccache stays shared.
+build="$work/build-${BUILD_KEY:?BUILD_KEY}"
 export HOME="$work/home" SCCACHE_DIR="$work/sccache" SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-40G}"
 mkdir -p "$HOME" "$out"
 
@@ -62,7 +65,7 @@ sccache --zero-stats >/dev/null
 # sources set no C++ library and nothing orders them after libc++'s headers, so
 # with the libc++ default they race them.
 load_common_cmake_args "$work" "$prefix"
-cmake -S "$work/src/llvm" -B "$work/build" "${COMMON_CMAKE_ARGS[@]}" \
+cmake -S "$work/src/llvm" -B "$build" "${COMMON_CMAKE_ARGS[@]}" \
   -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DLLVM_USE_LINKER=lld \
   -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
   "-DLLVM_ENABLE_RUNTIMES=libc;libunwind;libcxxabi;libcxx;compiler-rt;openmp;offload;flang-rt" \
@@ -81,7 +84,7 @@ fi
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
 rm -rf "$prefix"
 mkdir -p "$prefix"
-ninja -C "$work/build" -j"$jobs" install
+ninja -C "$build" -j"$jobs" install
 sccache --show-stats
 write_linux_cfg_files "$prefix" "$("$prefix/bin/clang" -print-target-triple)"
 
