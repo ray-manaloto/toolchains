@@ -46,15 +46,18 @@ own_libcxx() { # the binary must find the prefix's libc++ (rpath on macOS, ldd o
     # The SDK's libc++ has an absolute install name, so an @rpath/libc++ load
     # can only resolve to a directory on the binary's rpath: require that
     # directory to be the prefix's.
-    otool -L ./refl | grep -q '@rpath/libc++\.1\.dylib' || return 1
-    loaded="$(otool -l ./refl | grep -A2 LC_RPATH | grep -m1 ' path ')"
+    local deps cmds
+    deps="$(otool -L ./refl)" && grep -q '@rpath/libc++\.1\.dylib' <<<"$deps" || return 1
+    cmds="$(otool -l ./refl)" || return 1
+    loaded="$(grep -A2 LC_RPATH <<<"$cmds" | grep -m1 ' path ')"
   else
     # libc++ must be loaded; libc++abi and libunwind, when loaded, must be the
     # prefix's too, or a host copy could mask an incomplete archive.
-    local lib line
-    loaded="$(ldd ./refl | grep -m1 'libc++\.so')" || return 1
+    local lib line libs
+    libs="$(ldd ./refl)" || return 1 # captured once: no SIGPIPE from an early grep exit
+    loaded="$(grep -m1 'libc++\.so' <<<"$libs")" || return 1
     for lib in 'libc++abi\.so' 'libunwind\.so'; do
-      line="$(ldd ./refl | grep -m1 "$lib" || true)"
+      line="$(grep -m1 "$lib" <<<"$libs" || true)"
       [[ -z "$line" || "$line" == *"$prefix/"* ]] || return 1
     done
   fi && echo "$loaded" && [[ "$loaded" == *"$prefix/"* ]]
@@ -74,9 +77,13 @@ ubsan() {
 iostream() {
   printf '#include <iostream>\nint main() { std::cout << "iostream ok\\n"; }\n' >io.cpp &&
     "$bin/clang++" -std=c++26 io.cpp -o io &&
-    ./io | grep -qx 'iostream ok'
+    out="$(./io)" && grep -qx 'iostream ok' <<<"$out"
 }
-iwyu() { "$bin/include-what-you-use" --version | grep -E "(^| )${iwyu_version//./\\.}( |\$)"; }
+iwyu() {
+  local out
+  out="$("$bin/include-what-you-use" --version)" || return 1
+  grep -E "(^| )${iwyu_version//./\\.}( |\$)" <<<"$out"
+}
 tools() {
   "$bin/clangd" --version &&
     "$bin/clang-tidy" --version &&
@@ -85,16 +92,18 @@ tools() {
     "$bin/llvm-bolt" --version
 }
 lldb_python() { # liblldb's embedded Python must load and run
-  "$bin/lldb" -b -o 'script print(1 + 1)' </dev/null | grep -qx 2
+  local out
+  out="$("$bin/lldb" -b -o 'script print(1 + 1)' </dev/null)" && grep -qx 2 <<<"$out"
 }
 flang() {
   printf 'program p\nprint *, "flang ok"\nend program\n' >fl.f90 &&
     "$bin/flang" fl.f90 -o fl &&
-    ./fl | grep -q 'flang ok'
+    out="$(./fl)" && grep -q 'flang ok' <<<"$out"
 }
 
 echo "prefix: $prefix"
-"$bin/clang++" --version | head -1
+version="$("$bin/clang++" --version)"
+head -1 <<<"$version"
 check "reflection (-freflection-latest) builds and runs" reflection
 check "the program's rpath points into the prefix" own_libcxx
 check "AddressSanitizer reports a heap-use-after-free" asan

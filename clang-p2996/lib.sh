@@ -2,7 +2,7 @@
 # Shared helpers for the clang-p2996 recipe; sourced by the build scripts.
 # shellcheck shell=bash
 
-unset CDPATH
+unset CDPATH DESTDIR # DESTDIR would redirect the install away from the checked prefix
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PINS="$HERE/pins.toml"
 
