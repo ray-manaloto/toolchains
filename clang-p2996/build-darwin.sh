@@ -65,12 +65,16 @@ runtime_sdk="$(pin darwin.runtime_sdk)"
 mkdir -p "$work" "$out"
 # Absolute paths: CMake resolves a relative prefix or source dir against the build tree.
 work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
+[[ "$work" != *[[:space:]]* ]] || die "--work must not contain whitespace (LLVM's nested runtimes install script cannot take it)"
 [[ "$out/" != "$work/"* && "$work/" != "$out/"* ]] || die "--out and --work must not be inside one another"
 # The build tree is keyed by the compiler in use: ninja does not notice a changed
 # compiler at an unchanged path.
 build="$work/build-$("$(xcrun -f clang)" --version | cksum | cut -d" " -f1)"
 name="$ARCHIVE_STEM-darwin-arm64"
 prefix="$work/prefix/$name"
+lock_dir "$work/.lock" "$work"
+# Snapshot what this build consumes; recorded only once the install passed smoke.
+recipe_fp="$(recipe_fingerprint darwin)" || die "cannot read the recipe inputs"
 prepare_sources "$work" "$HERE/patches/common" "$HERE/patches/darwin"
 
 # sccache when present; otherwise clear any launcher cached in a reused build tree.
@@ -120,12 +124,12 @@ fi
 # A fresh prefix, so nothing from an earlier configuration is packed. Only a
 # real directory this script made is removed, never one behind a symlink.
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
+rm -f "$prefix.recipe-sha256" # no record while the install is incomplete
 rm -rf "$prefix"
 mkdir -p "$prefix"
 # Nested builtins/runtimes builds are separate cmake --build runs: pass the limit on.
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 nice -n 15 ninja -C "$build" -j"$jobs" install
-recipe_fingerprint darwin >"$prefix.recipe-sha256"
 
 # Installing rewrites debugserver's rpaths after it was signed, which breaks
 # the signature: sign it again.
@@ -147,4 +151,5 @@ printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../l
   "\$-Wl,-L<CFGDIR>/../lib/clang/$clang_dir/lib/darwin" >"$prefix/bin/$triple-flang.cfg"
 
 "$HERE/smoke.sh" "$prefix"
+printf '%s\n' "$recipe_fp" >"$prefix.recipe-sha256"
 "$HERE/pack.sh" darwin-arm64 "$prefix" "$out"

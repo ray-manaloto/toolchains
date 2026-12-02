@@ -19,11 +19,14 @@ stem="$ARCHIVE_STEM-$platform"
 [[ "$(basename "$prefix")" == "$stem" ]] || die "prefix directory must be named $stem, got $(basename "$prefix")"
 [[ -x "$prefix/bin/clang" ]] || die "$prefix is not an install prefix"
 recipe_os="${platform%%-*}"
-[[ "$(cat "$prefix.recipe-sha256" 2>/dev/null)" == "$(recipe_fingerprint "$recipe_os")" ]] ||
+want="$(recipe_fingerprint "$recipe_os")" || die "cannot read the recipe inputs"
+have="$(cat "$prefix.recipe-sha256" 2>/dev/null)" || have=""
+[[ -n "$have" && "$have" == "$want" ]] ||
   die "$prefix was not built by this version of the recipe (pins or patches changed, or no record): rebuild it"
 mkdir -p "$out"
+lock_dir "$out/.pack-$stem.lock" "$out/$stem"
 stage="$(mktemp -d "$out/.stage.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf "$stage" "$_LOCK_DIR"' EXIT
 archive="$stage/$stem.tar.zst"
 
 if [[ "$(tar --version 2>&1)" == *'GNU tar'* ]]; then

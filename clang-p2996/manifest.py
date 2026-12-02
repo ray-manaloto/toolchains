@@ -49,13 +49,29 @@ def resolve_bins(members: list[str], bins: list[str]) -> dict[str, str]:
     return found
 
 
-def check_runnable(name: str, path: str, entries: dict) -> None:
+def resolve_link(seen: str, linkname: str, dirs: set):
+    """Where a symlink at `seen` points, walking components: every intermediate one
+    must be a real directory in the archive. None if it cannot be followed."""
+    if linkname.startswith("/"):
+        return None
+    cur = posixpath.dirname(seen)
+    parts = [p for p in linkname.split("/") if p not in ("", ".")]
+    for i, part in enumerate(parts):
+        cur = posixpath.dirname(cur) if part == ".." else posixpath.join(cur, part)
+        if i < len(parts) - 1 and cur not in dirs:
+            return None
+    return cur
+
+
+def check_runnable(name: str, path: str, entries: dict, dirs: set) -> None:
     """Follow links inside the archive; the end must be an executable regular file."""
     seen = path
     for _ in range(20):
         kind, linkname, mode = entries.get(seen, (None, "", 0))
         if kind == tarfile.SYMTYPE:
-            seen = posixpath.normpath(posixpath.join(posixpath.dirname(seen), linkname))
+            seen = resolve_link(seen, linkname, dirs)
+            if seen is None:
+                raise SystemExit(f"FAIL: bin {name!r} ({path}) has a link that does not resolve inside the archive ({linkname})")
         elif kind == tarfile.LNKTYPE:
             seen = linkname
         elif kind in (tarfile.REGTYPE, tarfile.AREGTYPE):
@@ -74,11 +90,15 @@ def main() -> None:
     if archive.name != f"{stem}.tar.zst":
         raise SystemExit(f"FAIL: archive must be named {stem}.tar.zst, got {archive.name}")
 
-    files, tops, entries = [], set(), {}
+    files, tops, entries, dirs = [], set(), {}, set()
     zstd = subprocess.Popen(["zstd", "-dc", str(archive)], stdout=subprocess.PIPE)
     with tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
         for m in tar:
             tops.add(m.name.split("/")[0])
+            parent = posixpath.dirname(m.name.rstrip("/"))
+            while parent:
+                dirs.add(parent)
+                parent = posixpath.dirname(parent)
             if m.isfile() or m.issym() or m.islnk():
                 files.append(m.name)
                 entries[m.name] = (m.type, m.linkname, m.mode)
@@ -90,7 +110,7 @@ def main() -> None:
         raise SystemExit(f"FAIL: top-level entries must be exactly {stem}, got {sorted(tops)}")
     bins = resolve_bins(files, pins["tool"]["bin"])
     for name, path in bins.items():
-        check_runnable(name, path, entries)
+        check_runnable(name, path, entries, dirs)
 
     patches = {}
     for p in sorted((here / "patches").glob("*/*.patch")):

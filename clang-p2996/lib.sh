@@ -31,24 +31,39 @@ TOOL="$(pin tool.name)"
 ARCHIVE_STEM="$TOOL-${COMMIT:0:8}"
 export ARCHIVE_STEM
 
+# lock_dir <dir> <what>: take an exclusive lock (a directory) until this
+# process exits, so two builds cannot share a work or output directory.
+lock_dir() {
+  mkdir "$1" 2>/dev/null || die "$2 is in use by another build (remove $1 if none is running)"
+  _LOCK_DIR="$1"
+  trap 'rm -rf "$_LOCK_DIR"' EXIT
+}
+
 # fetch_pinned <dir> <repository> <commit> [patch...]: leave <dir> at exactly
-# that commit plus the patches. A missing <dir> is built next to it as
-# <dir>.partial and moved into place only when complete, so an interrupted run
-# is retried by running again (a stale .partial is discarded).
+# that commit plus the patches. A missing <dir> is built in a uniquely named
+# sibling and moved into place only when complete, so an interrupted run is
+# retried by running again.
 fetch_pinned() {
-  local dir="$1" repo="$2" commit="$3" patch
+  local dir="$1" repo="$2" commit="$3" tmp
   shift 3
   [[ ! -e "$dir" || -d "$dir/.git" ]] || die "$dir exists but is not a git checkout: remove it or use a fresh --work"
   if [[ ! -d "$dir/.git" ]]; then
-    rm -rf "$dir.partial"
-    git init -q "$dir.partial"
-    git -C "$dir.partial" fetch -q --depth 1 "$repo" "$commit"
-    git -C "$dir.partial" checkout -q FETCH_HEAD
-    for patch in "$@"; do
-      git -C "$dir.partial" apply --unidiff-zero "$patch"
-      echo "applied $(basename "$patch")"
-    done
-    mv "$dir.partial" "$dir"
+    tmp="$(mktemp -d "$dir.partial.XXXXXX")" || die "cannot create a staging directory next to $dir"
+    if ! (
+      set -e
+      git init -q "$tmp"
+      git -C "$tmp" fetch -q --depth 1 "$repo" "$commit"
+      git -C "$tmp" checkout -q FETCH_HEAD
+      for patch in "$@"; do
+        git -C "$tmp" apply --unidiff-zero "$patch"
+        echo "applied $(basename "$patch")"
+      done
+    ); then
+      rm -rf "$tmp"
+      die "could not prepare $dir from $repo at $commit"
+    fi
+    chmod 755 "$tmp"
+    mv "$tmp" "$dir"
   fi
   [[ "$(git -C "$dir" rev-parse HEAD)" == "$commit" ]] || die "$dir is not at $commit"
 }

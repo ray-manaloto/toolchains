@@ -54,6 +54,9 @@ name="$ARCHIVE_STEM-$platform"
 prefix="$work/prefix/$name"
 mkdir -p "$prefix"
 
+lock_dir "$work/.lock" "$work"
+# Snapshot what this build consumes; recorded only once the install passed smoke.
+recipe_fp="$(recipe_fingerprint linux)" || die "cannot read the recipe inputs"
 prepare_sources "$work" /recipe/patches/common /recipe/patches/linux
 
 sccache --start-server >/dev/null 2>&1 || true
@@ -82,14 +85,15 @@ fi
 # A fresh prefix, so nothing from an earlier configuration is packed. Only a
 # real directory this script made is removed, never one behind a symlink.
 [[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
+rm -f "$prefix.recipe-sha256" # no record while the install is incomplete
 rm -rf "$prefix"
 mkdir -p "$prefix"
 # Nested builtins/runtimes builds are separate cmake --build runs: pass the limit on.
 export CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
 ninja -C "$build" -j"$jobs" install
-recipe_fingerprint linux >"$prefix.recipe-sha256"
 sccache --show-stats
 write_linux_cfg_files "$prefix" "$("$prefix/bin/clang" -print-target-triple)"
 
 "$HERE/smoke.sh" "$prefix"
+printf '%s\n' "$recipe_fp" >"$prefix.recipe-sha256"
 "$HERE/pack.sh" "$platform" "$prefix" "$out"
