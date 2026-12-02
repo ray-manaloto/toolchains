@@ -2,6 +2,7 @@
 # Shared helpers for the clang-p2996 recipe; sourced by the build scripts.
 # shellcheck shell=bash
 
+unset CDPATH
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PINS="$HERE/pins.toml"
 

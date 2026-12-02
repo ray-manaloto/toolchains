@@ -11,6 +11,7 @@
 # LLDB_CODESIGN_IDENTITY, default lldb_codesign). sccache is used when present.
 # --work is kept between runs (sources, build tree, caches); default ./work-darwin.
 set -euo pipefail
+unset CDPATH
 # shellcheck source=lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 

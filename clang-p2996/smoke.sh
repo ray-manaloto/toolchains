@@ -9,6 +9,7 @@
 # SDKROOT, LD_LIBRARY_PATH or any rpath flag on the command line. It needs only
 # this directory's smoke.cpp (and pins.toml, if no version is given), not Python.
 set -euo pipefail
+unset CDPATH
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 prefix="$(cd "${1:?prefix}" && pwd -P)"

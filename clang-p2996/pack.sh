@@ -7,6 +7,7 @@
 # one top-level directory with the same stem, entries owned by root:root (uid/gid 0).
 # publish.yml picks archives by the `-<platform>.tar.zst` suffix. Needs tar and zstd.
 set -euo pipefail
+unset CDPATH
 # shellcheck source=lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 

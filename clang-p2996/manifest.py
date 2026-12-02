@@ -86,6 +86,11 @@ def check_runnable(name: str, path: str, entries: dict, dirs: set) -> None:
 
 def main() -> None:
     platform, archive, manifest = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+    # Provenance fields below describe the current recipe; only pack.sh, which has
+    # verified the prefix's build record, may vouch for them. VERIFY_ONLY skips them.
+    recipe_sha256 = os.environ.get("RECIPE_SHA256", "")
+    if not recipe_sha256 and not os.environ.get("VERIFY_ONLY"):
+        raise SystemExit("FAIL: RECIPE_SHA256 is unset; run pack.sh (or set VERIFY_ONLY=1 to check only)")
     pins = tomllib.loads((here / "pins.toml").read_text())
     stem = f"{pins['tool']['name']}-{pins['source']['commit'][:8]}-{platform}"
     if archive.name != f"{stem}.tar.zst":
@@ -116,6 +121,10 @@ def main() -> None:
     for name, path in bins.items():
         check_runnable(name, path, entries, dirs)
 
+    if not recipe_sha256:
+        print(f"verified: {len(bins)} bin names resolve uniquely (no manifest written)")
+        return
+
     patches = {}
     for p in sorted((here / "patches").glob("*/*.patch")):
         if p.parent.name in ("common", platform.split("-")[0]):
@@ -130,7 +139,7 @@ def main() -> None:
         "patches": patches,
         # Fingerprint of pins, build scripts, Dockerfile and patches; identical for the
         # two Linux platforms of one recipe revision, different on darwin.
-        "recipe_sha256": os.environ.get("RECIPE_SHA256", ""),
+        "recipe_sha256": recipe_sha256,
         "archive": {
             "file": archive.name,
             "sha256": sha256_of(archive),

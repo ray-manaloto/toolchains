@@ -12,6 +12,7 @@
 # The docker daemon must share this machine's filesystem (Docker Desktop, Colima,
 # OrbStack, native); for a remote daemon run this script on that host.
 set -euo pipefail
+unset CDPATH
 # shellcheck source=lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
 
@@ -83,7 +84,7 @@ limits=()
 # Run the image id this invocation built, not the tag another build may move.
 image_id="$(cat "$iid")"
 [[ "$image_id" == sha256:* ]] || die "docker build did not report an image id"
-docker run --rm --init -e container=docker -e "BUILD_KEY=${image_id#sha256:}" ${limits[@]+"${limits[@]}"} \
+docker run --platform "linux/$arch" --rm --init -e container=docker -e "BUILD_KEY=${image_id#sha256:}" ${limits[@]+"${limits[@]}"} \
   --user "$(id -u):$(id -g)" \
   -v "$work:/work" -v "$out:/out" -v "$HERE:/recipe:ro" \
   "$image_id" /recipe/container-build.sh \

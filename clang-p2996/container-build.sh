@@ -9,6 +9,7 @@
 # flang's own compiles take several GB of memory each, so --flang-jobs is
 # capped separately from --jobs.
 set -euo pipefail
+unset CDPATH
 
 # shellcheck source=lib.sh
 source /recipe/lib.sh
