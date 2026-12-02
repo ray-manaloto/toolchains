@@ -152,9 +152,11 @@ fi
 # an extracted archive finds its own libc++ and libunwind wherever it lives.
 triple=arm64-apple-darwin
 printf '%s\n' "-isysroot $runtime_sdk" >"$prefix/bin/$triple.cfg"
-for drv in clang clang++; do
-  printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' '$-Wl,-lunwind' >"$prefix/bin/$triple-$drv.cfg"
-done
+# Config files cannot test for -nostdlib, so -lunwind (which pairs the prefix's
+# libc++ with its libunwind) goes only in the C++ driver's config: a C link,
+# freestanding or not, never gets it.
+printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' >"$prefix/bin/$triple-clang.cfg"
+printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' '$-Wl,-lunwind' >"$prefix/bin/$triple-clang++.cfg"
 # The flang driver does not search the compiler-rt directory, where libflang_rt lives.
 clang_dir="$(cd "$prefix"/lib/clang/* && basename "$PWD")"
 printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' \

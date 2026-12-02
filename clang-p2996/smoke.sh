@@ -62,6 +62,12 @@ own_libcxx() { # the binary must find the prefix's libc++ (rpath on macOS, ldd o
     done
   fi && echo "$loaded" && [[ "$loaded" == *"$prefix/"* ]]
 }
+freestanding_c() { # a -nostdlib C link must not gain libunwind from the driver config
+  [[ "$(uname -s)" == Darwin ]] || return 0
+  printf 'int main(void) { return 0; }\n' >fs.c &&
+    "$bin/clang" -nostdlib fs.c -lSystem -o fs &&
+    deps="$(otool -L fs)" && ! grep -q libunwind <<<"$deps"
+}
 asan() {
   printf 'int main() { int *p = new int[2]; delete[] p; return p[1]; }\n' >uaf.cpp &&
     "$bin/clang++" -fsanitize=address uaf.cpp -o uaf &&
@@ -106,6 +112,7 @@ version="$("$bin/clang++" --version)"
 head -1 <<<"$version"
 check "reflection (-freflection-latest) builds and runs" reflection
 check "the program's rpath points into the prefix" own_libcxx
+check "a freestanding -nostdlib C link has no libunwind" freestanding_c
 check "AddressSanitizer reports a heap-use-after-free" asan
 check "UBSan reports a signed overflow" ubsan
 check "<iostream> program builds and runs" iostream
