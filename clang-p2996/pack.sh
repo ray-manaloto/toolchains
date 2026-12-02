@@ -19,7 +19,9 @@ stem="$ARCHIVE_STEM-$platform"
 [[ "$(basename "$prefix")" == "$stem" ]] || die "prefix directory must be named $stem, got $(basename "$prefix")"
 [[ -x "$prefix/bin/clang" ]] || die "$prefix is not an install prefix"
 mkdir -p "$out"
-archive="$out/$stem.tar.zst"
+stage="$(mktemp -d "$out/.stage.XXXXXX")"
+trap 'rm -rf "$stage"' EXIT
+archive="$stage/$stem.tar.zst"
 
 if tar --version 2>/dev/null | grep -q 'GNU tar'; then
   owner=(--sort=name --owner=0 --group=0 --numeric-owner)
@@ -29,6 +31,9 @@ else # bsdtar (macOS); COPYFILE_DISABLE keeps AppleDouble ._ files out
 fi
 tar -C "$(dirname "$prefix")" "${owner[@]}" -cf - "$stem" | zstd -19 -T0 -q -f -o "$archive"
 
-# The archive is the unit that gets signed: check it before anything uploads it.
-python3 -I "$HERE/manifest.py" "$platform" "$archive" "$out/$stem.manifest.json"
-ls -l "$archive" "$out/$stem.manifest.json"
+# The archive is the unit that gets signed: check it before anything uploads it,
+# and only then replace the files a previous run left in <out>.
+python3 -I "$HERE/manifest.py" "$platform" "$archive" "$stage/$stem.manifest.json"
+mv -f "$archive" "$out/$stem.tar.zst"
+mv -f "$stage/$stem.manifest.json" "$out/$stem.manifest.json"
+ls -l "$out/$stem.tar.zst" "$out/$stem.manifest.json"

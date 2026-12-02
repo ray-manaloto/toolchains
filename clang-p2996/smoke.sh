@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Smoke-test an installed or extracted clang-p2996 prefix (Linux or macOS).
 #
-#   smoke.sh <prefix>
+#   smoke.sh <prefix> [include-what-you-use version]
 #
 # Run it on the install tree after a build, and again on the extracted archive
 # (ideally on another machine) to prove the tree relocates: the clang config
 # files must find the prefix's own libc++, libc++abi and libunwind without
-# SDKROOT, LD_LIBRARY_PATH or any rpath flag on the command line.
+# SDKROOT, LD_LIBRARY_PATH or any rpath flag on the command line. It needs only
+# this directory's smoke.cpp (and pins.toml, if no version is given), not Python.
 set -euo pipefail
-# shellcheck source=lib.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 prefix="$(cd "${1:?prefix}" && pwd -P)"
 bin="$prefix/bin"
+iwyu_version="${2:-$(sed -n '/^\[iwyu\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$HERE/pins.toml")}"
+[[ -n "$iwyu_version" ]] || {
+  echo "FAIL: no include-what-you-use version" >&2
+  exit 1
+}
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 unset SDKROOT LD_LIBRARY_PATH DYLD_LIBRARY_PATH
@@ -37,6 +42,10 @@ reflection() {
 own_libcxx() { # the binary must find the prefix's libc++ (rpath on macOS, ldd on Linux)
   local loaded
   if [[ "$(uname -s)" == Darwin ]]; then
+    # The SDK's libc++ has an absolute install name, so an @rpath/libc++ load
+    # can only resolve to a directory on the binary's rpath: require that
+    # directory to be the prefix's.
+    otool -L ./refl | grep -q '@rpath/libc++\.1\.dylib' || return 1
     loaded="$(otool -l ./refl | grep -A2 LC_RPATH | grep -m1 ' path ')"
   else
     loaded="$(ldd ./refl | grep -m1 'libc++\.so')"
@@ -59,7 +68,7 @@ iostream() {
     "$bin/clang++" -std=c++26 io.cpp -o io &&
     ./io | grep -qx 'iostream ok'
 }
-iwyu() { "$bin/include-what-you-use" --version | grep -F "$(pin iwyu.version)"; }
+iwyu() { "$bin/include-what-you-use" --version | grep -F "$iwyu_version"; }
 tools() {
   "$bin/clangd" --version &&
     "$bin/clang-tidy" --version &&
@@ -71,12 +80,8 @@ lldb_python() { # liblldb's embedded Python must load and run
   "$bin/lldb" -b -o 'script print(1 + 1)' </dev/null | grep -qx 2
 }
 flang() {
-  # The macOS flang driver does not search the compiler-rt directory for
-  # libflang_rt on its own; the Linux driver does.
-  local extra=()
-  [[ "$(uname -s)" != Darwin ]] || extra=(-L"$(echo "$prefix"/lib/clang/*/lib/darwin)")
   printf 'program p\nprint *, "flang ok"\nend program\n' >fl.f90 &&
-    "$bin/flang" fl.f90 ${extra[@]+"${extra[@]}"} -o fl &&
+    "$bin/flang" fl.f90 -o fl &&
     ./fl | grep -q 'flang ok'
 }
 
@@ -87,7 +92,7 @@ check "the program's rpath points into the prefix" own_libcxx
 check "AddressSanitizer reports a heap-use-after-free" asan
 check "UBSan reports a signed overflow" ubsan
 check "<iostream> program builds and runs" iostream
-check "include-what-you-use reports $(pin iwyu.version)" iwyu
+check "include-what-you-use reports $iwyu_version" iwyu
 check "clangd, clang-tidy, clang-format, mlir-opt, llvm-bolt run" tools
 check "lldb runs embedded Python" lldb_python
 check "flang builds and runs a program" flang

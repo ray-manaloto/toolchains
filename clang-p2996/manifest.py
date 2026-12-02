@@ -61,8 +61,10 @@ def main() -> None:
     with tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
         for m in tar:
             tops.add(m.name.split("/")[0])
-            if m.isfile() or m.issym():
+            if m.isfile() or m.issym() or m.islnk():
                 files.append(m.name)
+        while zstd.stdout.read(1 << 20):  # tar stops at its end marker; zstd may still be writing padding
+            pass
     if zstd.wait() != 0:
         raise SystemExit("FAIL: zstd could not decompress the archive")
     if tops != {stem}:

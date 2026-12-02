@@ -9,7 +9,8 @@
 # --work   kept between runs: sources, build tree and the sccache cache (default ./work-linux)
 # --out    where the archive and manifest land (default ./out)
 # --memory docker --memory limit (also sets --memory-swap), e.g. 14g
-# Set DOCKER_CONTEXT to build on another docker host.
+# The docker daemon must share this machine's filesystem (Docker Desktop, Colima,
+# OrbStack, native); for a remote daemon run this script on that host.
 set -euo pipefail
 # shellcheck source=lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
@@ -20,27 +21,27 @@ link_jobs=4 flang_jobs=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --work)
-      work="$2"
+      work="${2:?--work needs a value}"
       shift 2
       ;;
     --out)
-      out="$2"
+      out="${2:?--out needs a value}"
       shift 2
       ;;
     --jobs)
-      jobs="$2"
+      jobs="${2:?--jobs needs a value}"
       shift 2
       ;;
     --link-jobs)
-      link_jobs="$2"
+      link_jobs="${2:?--link-jobs needs a value}"
       shift 2
       ;;
     --flang-jobs)
-      flang_jobs="$2"
+      flang_jobs="${2:?--flang-jobs needs a value}"
       shift 2
       ;;
     --memory)
-      memory="$2"
+      memory="${2:?--memory needs a value}"
       shift 2
       ;;
     --configure-only)
@@ -59,6 +60,8 @@ case "$(docker version --format '{{.Server.Arch}}')" in
 esac
 image="clang-p2996-build:$arch"
 mkdir -p "$work" "$out"
+# Absolute paths: docker reads a bare name as a volume, and bind mounts need them.
+work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
 
 # Pins come from pins.toml; the Dockerfile holds none.
 docker build --platform "linux/$arch" -t "$image" \
@@ -66,7 +69,7 @@ docker build --platform "linux/$arch" -t "$image" \
   --build-arg "LLVM_VER=$(pin bootstrap.llvm_version)" \
   --build-arg "LLVM_ASSET=$(pin "bootstrap.llvm_$arch.asset")" \
   --build-arg "LLVM_SHA256=$(pin "bootstrap.llvm_$arch.sha256")" \
-  -f "$HERE/Dockerfile" "$HERE"
+  - <"$HERE/Dockerfile" # no build context: the Dockerfile copies nothing from it
 
 limits=()
 [[ -z "$memory" ]] || limits=(--memory "$memory" --memory-swap "$memory")

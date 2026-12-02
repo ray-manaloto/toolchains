@@ -35,11 +35,11 @@ clang-p2996/build-darwin.sh --work ~/p2996/mac   --out ~/p2996/out
 
 Each script builds, installs, runs `smoke.sh` on the install tree, then `pack.sh`. Rerun `smoke.sh <prefix>` on an extracted archive on another machine to prove it relocates. `pack.sh` writes `clang-p2996-<commit8>-<platform>.tar.zst` (one top-level directory of the same name, entries owned by root) and `...manifest.json`, and `manifest.py` first checks that the layout is right and that every `bin` name resolves to exactly one shallowest match, as packslip resolves it.
 
-Prerequisites: Docker, git, zstd and Python 3.11+ for Linux. For macOS: the Xcode Command Line Tools (Apple clang, ld64 and the Python3.framework that lldb links), cmake, ninja, swig, zstd, git, optionally sccache, and a code-signing identity.
+Prerequisites: Docker (a daemon on the same machine) and Python 3.11+ for Linux; the container brings everything else. For macOS: Python 3.11+ first on PATH (the Command Line Tools python3 is 3.9 and too old for the scripts; `smoke.sh` alone does not need Python), the Xcode Command Line Tools (Apple clang, ld64 and the Python3.framework that lldb links), cmake, ninja, swig, zstd, git, optionally sccache, and a code-signing identity.
 
 ### Code-signing identity for lldb
 
-`debugserver` must be signed for lldb to attach to processes. Create a self-signed identity once with LLVM's `lldb/scripts/macos-setup-codesign.sh` (it creates a "lldb_codesign" certificate in the login keychain), or point `LLDB_CODESIGN_IDENTITY` at another identity's name. `build-darwin.sh` stops early if the certificate is absent.
+`debugserver` must be signed for lldb to attach to processes. Create a self-signed identity once with LLVM's `lldb/scripts/macos-setup-codesign.sh` (it creates a "lldb_codesign" certificate in the login keychain), or point `LLDB_CODESIGN_IDENTITY` at another identity's name. `build-darwin.sh` stops early if the identity is absent from `security find-identity -p codesigning`.
 
 ### Handing the archives to publish.yml
 

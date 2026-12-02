@@ -10,6 +10,8 @@ die() {
   exit 1
 }
 
+python3 -I -c 'import tomllib' 2>/dev/null || die "python3 3.11+ (tomllib) must be first on PATH"
+
 # pin <dotted.key>: print a value from pins.toml (arrays are space-joined).
 pin() {
   python3 -I -c '
@@ -50,11 +52,14 @@ fetch_pinned() {
 # trusted: LLVM_FORCE_VC_REVISION stamps the commit into `--version`, so the
 # tree must be that commit plus those patches or the build stops.
 prepare_sources() {
-  local work="$1" fresh p idx want have
+  local work="$1" fresh p f idx want have status
   shift
   local -a patches=()
   for p in "$@"; do
-    for f in "$p"/*.patch; do patches+=("$f"); done
+    for f in "$p"/*.patch; do
+      [[ -e "$f" ]] || die "no patches in $p"
+      patches+=("$f")
+    done
   done
   mkdir -p "$work"
   fresh="$(fetch_pinned "$work/src" "$(pin source.repository)" "$COMMIT")"
@@ -79,7 +84,8 @@ prepare_sources() {
   [[ "$want" == "$have" ]] || die "$work/src differs from $COMMIT plus the ${#patches[@]} patches"
 
   fetch_pinned "$work/iwyu" "$(pin iwyu.repository)" "$IWYU_COMMIT" >/dev/null
-  [[ -z "$(git -C "$work/iwyu" status --porcelain)" ]] || die "$work/iwyu is not a clean checkout of $IWYU_COMMIT"
+  status="$(git -C "$work/iwyu" status --porcelain)" || die "git cannot read $work/iwyu"
+  [[ -z "$status" ]] || die "$work/iwyu is not a clean checkout of $IWYU_COMMIT"
 }
 
 # load_common_cmake_args <work dir> <install prefix>

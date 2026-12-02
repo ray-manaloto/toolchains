@@ -18,23 +18,23 @@ work="$PWD/work-darwin" out="$PWD/out" jobs="$(sysctl -n hw.ncpu)" link_jobs=2 f
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --work)
-      work="$2"
+      work="${2:?--work needs a value}"
       shift 2
       ;;
     --out)
-      out="$2"
+      out="${2:?--out needs a value}"
       shift 2
       ;;
     --jobs)
-      jobs="$2"
+      jobs="${2:?--jobs needs a value}"
       shift 2
       ;;
     --link-jobs)
-      link_jobs="$2"
+      link_jobs="${2:?--link-jobs needs a value}"
       shift 2
       ;;
     --flang-jobs)
-      flang_jobs="$2"
+      flang_jobs="${2:?--flang-jobs needs a value}"
       shift 2
       ;;
     --configure-only)
@@ -50,7 +50,7 @@ for tool in cmake ninja swig zstd git xcrun codesign; do
   command -v "$tool" >/dev/null || die "$tool not found on PATH"
 done
 identity="${LLDB_CODESIGN_IDENTITY:-lldb_codesign}"
-security find-certificate -c "$identity" >/dev/null 2>&1 ||
+security find-identity -p codesigning | grep -Fq "\"$identity\"" ||
   die "code-signing certificate '$identity' not found in the keychain (README: Code-signing identity for lldb)"
 
 framework="$(pin darwin.python_framework)"
@@ -61,9 +61,11 @@ target="$(pin darwin.deployment_target)"
 runtime_sdk="$(pin darwin.runtime_sdk)"
 [[ -d "$runtime_sdk" ]] || die "$runtime_sdk missing: run xcode-select --install"
 
+mkdir -p "$work" "$out"
+# Absolute paths: CMake resolves a relative prefix or source dir against the build tree.
+work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
 name="$ARCHIVE_STEM-darwin-arm64"
 prefix="$work/prefix/$name"
-mkdir -p "$work" "$out" "$prefix"
 prepare_sources "$work" "$HERE/patches/common" "$HERE/patches/darwin"
 
 launcher=()
@@ -109,6 +111,11 @@ if [[ "$configure_only" == yes ]]; then
   exit 0
 fi
 
+# A fresh prefix, so nothing from an earlier configuration is packed. Only a
+# real directory this script made is removed, never one behind a symlink.
+[[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
+rm -rf "$prefix"
+mkdir -p "$prefix"
 nice -n 15 ninja -C "$work/build" -j"$jobs" install
 
 # Installing rewrites debugserver's rpaths after it was signed, which breaks
@@ -125,7 +132,10 @@ printf '%s\n' "-isysroot $runtime_sdk" >"$prefix/bin/$triple.cfg"
 for drv in clang clang++; do
   printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' '$-Wl,-lunwind' >"$prefix/bin/$triple-$drv.cfg"
 done
-printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' >"$prefix/bin/$triple-flang.cfg"
+# The flang driver does not search the compiler-rt directory, where libflang_rt lives.
+clang_dir="$(cd "$prefix"/lib/clang/* && basename "$PWD")"
+printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' \
+  "\$-Wl,-L<CFGDIR>/../lib/clang/$clang_dir/lib/darwin" >"$prefix/bin/$triple-flang.cfg"
 
 "$HERE/smoke.sh" "$prefix"
 "$HERE/pack.sh" darwin-arm64 "$prefix" "$out"

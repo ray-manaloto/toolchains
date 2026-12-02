@@ -76,6 +76,11 @@ if [[ "$configure_only" == yes ]]; then
   exit 0
 fi
 
+# A fresh prefix, so nothing from an earlier configuration is packed. Only a
+# real directory this script made is removed, never one behind a symlink.
+[[ ! -L "$work/prefix" && ! -L "$prefix" ]] || die "$work/prefix must not be a symlink"
+rm -rf "$prefix"
+mkdir -p "$prefix"
 ninja -C "$work/build" -j"$jobs" install
 sccache --show-stats
 write_linux_cfg_files "$prefix" "$("$prefix/bin/clang" -print-target-triple)"
