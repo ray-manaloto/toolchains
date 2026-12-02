@@ -95,7 +95,10 @@ def main() -> None:
     zstd = subprocess.Popen(["zstd", "-dc", str(archive)], stdout=subprocess.PIPE)
     with tarfile.open(fileobj=zstd.stdout, mode="r|") as tar:
         for m in tar:
-            tops.add(m.name.split("/")[0])
+            parts = m.name.split("/")
+            if m.name.startswith("/") or ".." in parts:
+                raise SystemExit(f"FAIL: archive member {m.name!r} is absolute or contains ..")
+            tops.add(parts[0])
             parent = posixpath.dirname(m.name.rstrip("/"))
             while parent:
                 dirs.add(parent)

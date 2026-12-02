@@ -70,7 +70,7 @@ work="$(cd "$work" && pwd -P)" out="$(cd "$out" && pwd -P)"
 # Pins come from pins.toml; the Dockerfile holds none.
 iid="$(mktemp -t clang-p2996-iid.XXXXXX)"
 trap 'rm -f "$iid"' EXIT
-docker build --platform "linux/$arch" -t "$image" --iidfile "$iid" \
+docker build --load --platform "linux/$arch" -t "$image" --iidfile "$iid" \
   --build-arg "BASE_IMAGE=$(pin bootstrap.image)" \
   --build-arg "LLVM_VER=$(pin bootstrap.llvm_version)" \
   --build-arg "LLVM_ASSET=$(pin "bootstrap.llvm_$arch.asset")" \

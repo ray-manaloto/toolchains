@@ -16,6 +16,8 @@ case "$platform" in
   *) die "unknown platform $platform" ;;
 esac
 stem="$ARCHIVE_STEM-$platform"
+[[ -d "$prefix" ]] || die "$prefix is not a directory"
+prefix="$(cd "$prefix" && pwd -P)"
 [[ "$(basename "$prefix")" == "$stem" ]] || die "prefix directory must be named $stem, got $(basename "$prefix")"
 [[ -x "$prefix/bin/clang" ]] || die "$prefix is not an install prefix"
 # Hold the build's work lock from validation through archiving so a rebuild cannot
@@ -30,8 +32,8 @@ have="$(cat "$prefix.recipe-sha256" 2>/dev/null)" || have=""
 [[ -n "$have" && "$have" == "$want" ]] ||
   die "$prefix was not built by this version of the recipe (pins or patches changed, or no record): rebuild it"
 mkdir -p "$out"
-out="$(cd "$out" && pwd -P)" prefix_real="$(cd "$prefix" && pwd -P)"
-[[ "$out/" != "$prefix_real/"* ]] || die "the output directory must not be inside the prefix"
+out="$(cd "$out" && pwd -P)"
+[[ "$out/" != "$prefix/"* ]] || die "the output directory must not be inside the prefix"
 lock_dir "$out/.pack-$stem.lock" "$out/$stem"
 stage="$(mktemp -d "$out/.stage.XXXXXX")"
 trap 'rm -rf "$stage" "${_LOCK_DIRS[@]}"' EXIT
@@ -48,6 +50,7 @@ tar -C "$(dirname "$prefix")" "${owner[@]}" --exclude "$stem/.recipe-owned" -cf 
 # The archive is the unit that gets signed: check it before anything uploads it,
 # and only then replace the files a previous run left in <out>.
 RECIPE_SHA256="$want" python3 -I "$HERE/manifest.py" "$platform" "$archive" "$stage/$stem.manifest.json"
+[[ ! -d "$out/$stem.tar.zst" && ! -d "$out/$stem.manifest.json" ]] || die "$out/$stem.tar.zst or its manifest is a directory"
 rm -f "$out/$stem.manifest.json" # an interrupted replace leaves no manifest, never a stale one
 mv -f "$archive" "$out/$stem.tar.zst"
 mv -f "$stage/$stem.manifest.json" "$out/$stem.manifest.json"
