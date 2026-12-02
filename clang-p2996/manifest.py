@@ -13,6 +13,7 @@ bin name resolved. The manifest is a build record; publish.yml signs only the ar
 
 import hashlib
 import json
+import os
 import posixpath
 import subprocess
 import sys
@@ -124,6 +125,9 @@ def main() -> None:
         "source": pins["source"],
         "iwyu": pins["iwyu"],
         "patches": patches,
+        # Fingerprint of pins, build scripts, Dockerfile and patches; identical for the
+        # two Linux platforms of one recipe revision, different on darwin.
+        "recipe_sha256": os.environ.get("RECIPE_SHA256", ""),
         "archive": {
             "file": archive.name,
             "sha256": sha256_of(archive),
