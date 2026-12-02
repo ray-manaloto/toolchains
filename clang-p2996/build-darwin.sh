@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Build the darwin-arm64 clang-p2996 archive natively on an Apple-silicon Mac
+# and leave <out>/clang-p2996-<commit>-darwin-arm64.tar.zst plus its manifest.
+#
+#   build-darwin.sh [--work DIR] [--out DIR] [--jobs N] [--link-jobs N]
+#                   [--flang-jobs N] [--configure-only]
+#
+# Needs: Xcode Command Line Tools (Apple clang, ld64, Python3.framework 3.9),
+# cmake, ninja, swig, zstd, git and Python 3.11+ on PATH, and a code-signing
+# identity for lldb's debugserver (see the README; name it with
+# LLDB_CODESIGN_IDENTITY, default lldb_codesign). sccache is used when present.
+# --work is kept between runs (sources, build tree, caches); default ./work-darwin.
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+work="$PWD/work-darwin" out="$PWD/out" jobs="$(sysctl -n hw.ncpu)" link_jobs=2 flang_jobs=2 configure_only=no
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --work)
+      work="$2"
+      shift 2
+      ;;
+    --out)
+      out="$2"
+      shift 2
+      ;;
+    --jobs)
+      jobs="$2"
+      shift 2
+      ;;
+    --link-jobs)
+      link_jobs="$2"
+      shift 2
+      ;;
+    --flang-jobs)
+      flang_jobs="$2"
+      shift 2
+      ;;
+    --configure-only)
+      configure_only=yes
+      shift
+      ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+
+[[ "$(uname -sm)" == "Darwin arm64" ]] || die "build-darwin.sh runs on an Apple-silicon Mac"
+for tool in cmake ninja swig zstd git xcrun codesign; do
+  command -v "$tool" >/dev/null || die "$tool not found on PATH"
+done
+identity="${LLDB_CODESIGN_IDENTITY:-lldb_codesign}"
+security find-certificate -c "$identity" >/dev/null 2>&1 ||
+  die "code-signing certificate '$identity' not found in the keychain (README: Code-signing identity for lldb)"
+
+framework="$(pin darwin.python_framework)"
+python="$framework/$(pin darwin.python_executable)"
+[[ -x "$python" ]] || die "$python missing: run xcode-select --install"
+sdk="$(xcrun --show-sdk-path)"
+target="$(pin darwin.deployment_target)"
+runtime_sdk="$(pin darwin.runtime_sdk)"
+[[ -d "$runtime_sdk" ]] || die "$runtime_sdk missing: run xcode-select --install"
+
+name="$ARCHIVE_STEM-darwin-arm64"
+prefix="$work/prefix/$name"
+mkdir -p "$work" "$out" "$prefix"
+prepare_sources "$work" "$HERE/patches/common" "$HERE/patches/darwin"
+
+launcher=()
+if command -v sccache >/dev/null; then
+  launcher=(-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache)
+fi
+
+# The runtimes are configured with the same SDK, architecture and deployment
+# target as the compilers; their rpath is relative to the installed binary.
+rt_args="-DLLVM_INCLUDE_DOCS=OFF;-DCMAKE_OSX_ARCHITECTURES=arm64;-DCMAKE_OSX_DEPLOYMENT_TARGET=$target;-DCMAKE_OSX_SYSROOT=$sdk;-DCMAKE_INSTALL_RPATH=@loader_path/../lib"
+
+load_common_cmake_args "$work" "$prefix"
+# Python for lldb is the Command Line Tools framework (never a Homebrew or
+# mise Python), found by root dir with frameworks disabled, and its directory
+# is on the install rpath so liblldb loads it on any Mac with the tools.
+nice -n 15 cmake -S "$work/src/llvm" -B "$work/build" "${COMMON_CMAKE_ARGS[@]}" \
+  -DCMAKE_C_COMPILER="$(xcrun -f clang)" -DCMAKE_CXX_COMPILER="$(xcrun -f clang++)" \
+  ${launcher[@]+"${launcher[@]}"} \
+  -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 "-DCMAKE_OSX_DEPLOYMENT_TARGET=$target" "-DCMAKE_OSX_SYSROOT=$sdk" \
+  "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local" \
+  "-DCMAKE_INSTALL_RPATH=@loader_path/../lib;$(dirname "$(dirname "$(dirname "$framework")")")" \
+  "-DLLVM_ENABLE_RUNTIMES=libc;libunwind;libcxxabi;libcxx;compiler-rt;openmp;flang-rt" \
+  "-DLLVM_TARGETS_TO_BUILD=AArch64;X86" \
+  -DLLDB_USE_SYSTEM_DEBUGSERVER=OFF "-DLLDB_CODESIGN_IDENTITY=$identity" \
+  "-DPython3_EXECUTABLE=$python" "-DPython3_ROOT_DIR=$framework" -DPython3_FIND_FRAMEWORK=NEVER \
+  "-DSWIG_EXECUTABLE=$(command -v swig)" \
+  -DLLDB_ENABLE_LUA=OFF -DMLIR_ENABLE_BINDINGS_PYTHON=OFF \
+  -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON -DCLANG_LINK_CLANG_DYLIB=ON \
+  -DLLVM_INSTALL_TOOLCHAIN_ONLY=OFF \
+  -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF -DLLVM_ENABLE_LIBEDIT=OFF \
+  -DLLVM_INCLUDE_DOCS=OFF \
+  -DLIBCXX_INCLUDE_TESTS=OFF -DLIBCXXABI_INCLUDE_TESTS=OFF -DLIBUNWIND_INCLUDE_TESTS=OFF -DCOMPILER_RT_INCLUDE_TESTS=OFF \
+  -DCOMPILER_RT_ENABLE_IOS=OFF -DCOMPILER_RT_ENABLE_WATCHOS=OFF -DCOMPILER_RT_ENABLE_TVOS=OFF -DCOMPILER_RT_ENABLE_XROS=OFF \
+  -DLIBCXX_ENABLE_SHARED=ON -DLIBCXX_ENABLE_STATIC=ON -DLIBCXXABI_ENABLE_SHARED=ON -DLIBCXXABI_ENABLE_STATIC=ON \
+  -DLIBUNWIND_ENABLE_SHARED=ON -DLIBUNWIND_ENABLE_STATIC=ON -DLIBCXXABI_USE_LLVM_UNWINDER=ON \
+  -DCOMPILER_RT_BUILD_SANITIZERS=ON -DCOMPILER_RT_BUILD_PROFILE=ON \
+  -DDARWIN_osx_ARCHS=arm64 -DDARWIN_osx_BUILTIN_ARCHS=arm64 "-DDARWIN_macosx_CACHED_SYSROOT=$sdk" \
+  "-DRUNTIMES_CMAKE_ARGS=$rt_args" "-DBUILTINS_CMAKE_ARGS=$rt_args" \
+  "-DLLVM_PARALLEL_COMPILE_JOBS=$jobs" "-DLLVM_PARALLEL_LINK_JOBS=$link_jobs" "-DFLANG_PARALLEL_COMPILE_JOBS=$flang_jobs"
+if [[ "$configure_only" == yes ]]; then
+  echo "configured (stopping: --configure-only)"
+  exit 0
+fi
+
+nice -n 15 ninja -C "$work/build" -j"$jobs" install
+
+# Installing rewrites debugserver's rpaths after it was signed, which breaks
+# the signature: sign it again.
+if [[ -f "$prefix/bin/debugserver" ]]; then
+  codesign --force --sign "$identity" --preserve-metadata=identifier,entitlements,flags,runtime "$prefix/bin/debugserver"
+fi
+
+# Config files: a stable SDK path (present on every Mac with the Command Line
+# Tools and in a Tart VM) and link-only rpaths relative to the config file, so
+# an extracted archive finds its own libc++ and libunwind wherever it lives.
+triple=arm64-apple-darwin
+printf '%s\n' "-isysroot $runtime_sdk" >"$prefix/bin/$triple.cfg"
+for drv in clang clang++; do
+  printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' '$-Wl,-lunwind' >"$prefix/bin/$triple-$drv.cfg"
+done
+printf '%s\n' "@$triple.cfg" '$-Wl,-L<CFGDIR>/../lib' '$-Wl,-rpath,<CFGDIR>/../lib' >"$prefix/bin/$triple-flang.cfg"
+
+"$HERE/smoke.sh" "$prefix"
+"$HERE/pack.sh" darwin-arm64 "$prefix" "$out"

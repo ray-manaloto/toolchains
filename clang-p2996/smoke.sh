@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Smoke-test an installed or extracted clang-p2996 prefix (Linux or macOS).
+#
+#   smoke.sh <prefix>
+#
+# Run it on the install tree after a build, and again on the extracted archive
+# (ideally on another machine) to prove the tree relocates: the clang config
+# files must find the prefix's own libc++, libc++abi and libunwind without
+# SDKROOT, LD_LIBRARY_PATH or any rpath flag on the command line.
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+prefix="$(cd "${1:?prefix}" && pwd -P)"
+bin="$prefix/bin"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+unset SDKROOT LD_LIBRARY_PATH DYLD_LIBRARY_PATH
+cd "$work"
+
+failed=0
+check() { # <label> <function>
+  if "$2" >"$work/check.log" 2>&1; then
+    echo "smoke PASS: $1"
+  else
+    echo "smoke FAIL: $1" >&2
+    tail -20 "$work/check.log" >&2
+    failed=1
+  fi
+}
+
+# Each check is one && chain: errexit is off while `if` runs a function, so a
+# failing step in the middle must fail the chain, not be skipped.
+reflection() {
+  "$bin/clang++" -std=c++26 -freflection-latest "$HERE/smoke.cpp" -o refl && ./refl
+}
+own_libcxx() { # the binary must find the prefix's libc++ (rpath on macOS, ldd on Linux)
+  local loaded
+  if [[ "$(uname -s)" == Darwin ]]; then
+    loaded="$(otool -l ./refl | grep -A2 LC_RPATH | grep -m1 ' path ')"
+  else
+    loaded="$(ldd ./refl | grep -m1 'libc++\.so')"
+  fi && echo "$loaded" && [[ "$loaded" == *"$prefix"* ]]
+}
+asan() {
+  printf 'int main() { int *p = new int[2]; delete[] p; return p[1]; }\n' >uaf.cpp &&
+    "$bin/clang++" -fsanitize=address uaf.cpp -o uaf &&
+    ! ./uaf 2>asan.txt &&
+    grep -q heap-use-after-free asan.txt
+}
+ubsan() {
+  printf '#include <climits>\nint main(int argc, char**) { int x = INT_MAX; x += argc; return x == 0; }\n' >ub.cpp &&
+    "$bin/clang++" -fsanitize=undefined -fno-sanitize-recover=all ub.cpp -o ub &&
+    ! ./ub 2>ubsan.txt &&
+    grep -q 'signed integer overflow' ubsan.txt
+}
+iostream() {
+  printf '#include <iostream>\nint main() { std::cout << "iostream ok\\n"; }\n' >io.cpp &&
+    "$bin/clang++" -std=c++26 io.cpp -o io &&
+    ./io | grep -qx 'iostream ok'
+}
+iwyu() { "$bin/include-what-you-use" --version | grep -F "$(pin iwyu.version)"; }
+tools() {
+  "$bin/clangd" --version &&
+    "$bin/clang-tidy" --version &&
+    "$bin/clang-format" --version &&
+    "$bin/mlir-opt" --version &&
+    "$bin/llvm-bolt" --version
+}
+lldb_python() { # liblldb's embedded Python must load and run
+  "$bin/lldb" -b -o 'script print(1 + 1)' </dev/null | grep -qx 2
+}
+flang() {
+  # The macOS flang driver does not search the compiler-rt directory for
+  # libflang_rt on its own; the Linux driver does.
+  local extra=()
+  [[ "$(uname -s)" != Darwin ]] || extra=(-L"$(echo "$prefix"/lib/clang/*/lib/darwin)")
+  printf 'program p\nprint *, "flang ok"\nend program\n' >fl.f90 &&
+    "$bin/flang" fl.f90 ${extra[@]+"${extra[@]}"} -o fl &&
+    ./fl | grep -q 'flang ok'
+}
+
+echo "prefix: $prefix"
+"$bin/clang++" --version | head -1
+check "reflection (-freflection-latest) builds and runs" reflection
+check "the program's rpath points into the prefix" own_libcxx
+check "AddressSanitizer reports a heap-use-after-free" asan
+check "UBSan reports a signed overflow" ubsan
+check "<iostream> program builds and runs" iostream
+check "include-what-you-use reports $(pin iwyu.version)" iwyu
+check "clangd, clang-tidy, clang-format, mlir-opt, llvm-bolt run" tools
+check "lldb runs embedded Python" lldb_python
+check "flang builds and runs a program" flang
+[[ $failed -eq 0 ]] || exit 1
+echo "smoke OK"

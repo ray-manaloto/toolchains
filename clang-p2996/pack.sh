@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Pack an installed prefix into the archive publish.yml signs, then write its manifest.
+#
+#   pack.sh <platform> <prefix> <out dir>      platform: linux-amd64 | linux-arm64 | darwin-arm64
+#
+# Layout (what packslip downloads and unpacks): <out>/clang-p2996-<commit8>-<platform>.tar.zst,
+# one top-level directory with the same stem, entries owned by root:root (uid/gid 0).
+# publish.yml picks archives by the `-<platform>.tar.zst` suffix. Needs tar and zstd.
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+platform="${1:?platform}" prefix="${2:?prefix}" out="${3:?out dir}"
+case "$platform" in
+  linux-amd64 | linux-arm64 | darwin-arm64) ;;
+  *) die "unknown platform $platform" ;;
+esac
+stem="$ARCHIVE_STEM-$platform"
+[[ "$(basename "$prefix")" == "$stem" ]] || die "prefix directory must be named $stem, got $(basename "$prefix")"
+[[ -x "$prefix/bin/clang" ]] || die "$prefix is not an install prefix"
+mkdir -p "$out"
+archive="$out/$stem.tar.zst"
+
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+  owner=(--sort=name --owner=0 --group=0 --numeric-owner)
+else # bsdtar (macOS); COPYFILE_DISABLE keeps AppleDouble ._ files out
+  owner=(--uid 0 --gid 0 --uname root --gname root --numeric-owner)
+  export COPYFILE_DISABLE=1
+fi
+tar -C "$(dirname "$prefix")" "${owner[@]}" -cf - "$stem" | zstd -19 -T0 -q -f -o "$archive"
+
+# The archive is the unit that gets signed: check it before anything uploads it.
+python3 -I "$HERE/manifest.py" "$platform" "$archive" "$out/$stem.manifest.json"
+ls -l "$archive" "$out/$stem.manifest.json"

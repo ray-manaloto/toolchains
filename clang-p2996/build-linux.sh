@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Build the Linux clang-p2996 archive for the machine's own architecture
+# (amd64 or arm64) in a container, and leave <out>/clang-p2996-<commit>-linux-<arch>.tar.zst
+# plus its manifest. Needs docker, git and Python 3.11+ on the host.
+#
+#   build-linux.sh [--work DIR] [--out DIR] [--jobs N] [--link-jobs N]
+#                  [--flang-jobs N] [--memory SIZE] [--configure-only]
+#
+# --work   kept between runs: sources, build tree and the sccache cache (default ./work-linux)
+# --out    where the archive and manifest land (default ./out)
+# --memory docker --memory limit (also sets --memory-swap), e.g. 14g
+# Set DOCKER_CONTEXT to build on another docker host.
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib.sh"
+
+work="$PWD/work-linux" out="$PWD/out" memory="" configure_only=""
+jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)"
+link_jobs=4 flang_jobs=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --work)
+      work="$2"
+      shift 2
+      ;;
+    --out)
+      out="$2"
+      shift 2
+      ;;
+    --jobs)
+      jobs="$2"
+      shift 2
+      ;;
+    --link-jobs)
+      link_jobs="$2"
+      shift 2
+      ;;
+    --flang-jobs)
+      flang_jobs="$2"
+      shift 2
+      ;;
+    --memory)
+      memory="$2"
+      shift 2
+      ;;
+    --configure-only)
+      configure_only=--configure-only
+      shift
+      ;;
+    *) die "unknown argument $1" ;;
+  esac
+done
+flang_jobs="${flang_jobs:-$((jobs / 4 > 0 ? jobs / 4 : 1))}"
+
+case "$(docker version --format '{{.Server.Arch}}')" in
+  amd64 | x86_64) arch=amd64 ;;
+  arm64 | aarch64) arch=arm64 ;;
+  *) die "unsupported docker server architecture" ;;
+esac
+image="clang-p2996-build:$arch"
+mkdir -p "$work" "$out"
+
+# Pins come from pins.toml; the Dockerfile holds none.
+docker build --platform "linux/$arch" -t "$image" \
+  --build-arg "BASE_IMAGE=$(pin bootstrap.image)" \
+  --build-arg "LLVM_VER=$(pin bootstrap.llvm_version)" \
+  --build-arg "LLVM_ASSET=$(pin "bootstrap.llvm_$arch.asset")" \
+  --build-arg "LLVM_SHA256=$(pin "bootstrap.llvm_$arch.sha256")" \
+  -f "$HERE/Dockerfile" "$HERE"
+
+limits=()
+[[ -z "$memory" ]] || limits=(--memory "$memory" --memory-swap "$memory")
+# container=docker marks the environment for the tools inside; no extra privileges.
+docker run --rm --init -e container=docker ${limits[@]+"${limits[@]}"} \
+  --user "$(id -u):$(id -g)" \
+  -v "$work:/work" -v "$out:/out" -v "$HERE:/recipe:ro" \
+  "$image" /recipe/container-build.sh \
+  --jobs "$jobs" --link-jobs "$link_jobs" --flang-jobs "$flang_jobs" ${configure_only:+"$configure_only"} \
+  </dev/null
