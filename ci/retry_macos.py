@@ -34,6 +34,26 @@ def retry(run, api, label):
 
     # The endpoint retries ALL unsuccessful jobs, including any real failure.
     pending = [job for job in jobs if job["conclusion"] != "success"]
+    if (
+        run.get("path") == ".github/workflows/publish.yml"
+        and run["event"] == "workflow_dispatch"
+        and run["head_branch"] == "main"
+    ):
+        # The manual draft path and downstream release jobs are skipped when
+        # the Mac matrix leg cannot start. None is a reason to retry by itself.
+        pending = [
+            job
+            for job in pending
+            if job["conclusion"] != "skipped"
+            or job["name"]
+            not in (
+                "Stage local draft",
+                "Verify archives",
+                "Test verified Mac archive",
+                "Sign archives",
+                "Publish release",
+            )
+        ]
     if not pending:
         return "No failed jobs."
     for job in pending:
