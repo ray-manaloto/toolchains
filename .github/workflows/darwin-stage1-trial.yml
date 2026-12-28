@@ -1,7 +1,5 @@
-# Stage-1 measurement trial for splitting the darwin-arm64 clang-p2996 build
-# on GitHub's free xcode-27 runner. Runs on PRs touching this workflow or via
-# workflow_dispatch, uses no secrets and a read-only token, publishes nothing,
-# and uploads timing (.ninja_log), disk, and memory telemetry as an artifact.
+# Measure the complete Darwin recipe. Keep the workflow name and path stable
+# for the runner retry workflow. No cache, release, or signing secrets.
 name: darwin-stage1-trial
 
 on:
@@ -9,27 +7,6 @@ on:
     paths:
       - ".github/workflows/darwin-stage1-trial.yml"
   workflow_dispatch:
-    inputs:
-      projects:
-        description: "Stage 1 LLVM_ENABLE_PROJECTS (polly = LLVM+Polly base; polly;clang;lld = core compiler)"
-        type: choice
-        default: "polly"
-        options:
-          - "polly"
-          - "polly;clang;lld"
-          - "polly;clang;clang-tools-extra;lld"
-      jobs:
-        description: "Ninja parallel compile jobs (-j); empty uses all runner CPUs"
-        type: string
-        default: ""
-      link_jobs:
-        description: "LLVM_PARALLEL_LINK_JOBS (default 1 for 7 GB RAM safety)"
-        type: string
-        default: "1"
-      cleanup_disk:
-        description: "Delete unused Xcodes, simulators, Android SDK, and .NET before building"
-        type: boolean
-        default: true
 
 permissions: {}
 
@@ -38,90 +15,67 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  stage1-llvm-darwin:
-    name: Stage 1 Darwin trial (${{ matrix.projects }})
+  darwin:
+    name: Full Darwin build
     runs-on: xcode-27
-    strategy:
-      fail-fast: false
-      matrix:
-        # A pull request measures the LLVM base and the core compiler in one run; a manual run takes one set.
-        projects: ${{ fromJSON(inputs.projects && format('["{0}"]', inputs.projects) || '["polly", "polly;clang;lld"]') }}
-    timeout-minutes: 330
+    timeout-minutes: 360
     permissions:
       contents: read
     env:
-      PROJECTS: ${{ matrix.projects }}
-      JOBS_INPUT: ${{ inputs.jobs || '' }}
-      LINK_JOBS_INPUT: ${{ inputs.link_jobs || '1' }}
-      CLEANUP_DISK: ${{ (github.event_name == 'workflow_dispatch' && inputs.cleanup_disk == false) && 'false' || 'true' }}
       KITWARE_CMAKE_VERSION: "4.5.2"
       KITWARE_CMAKE_SHA256: "55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778"
+      LLDB_CODESIGN_IDENTITY: p2996-trial-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout toolchains recipe
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
 
-      - name: Record baseline host, Xcode, and disk inventory
+      - name: Record runner baseline
+        timeout-minutes: 1
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/telemetry"
+          mkdir -p "${RUNNER_TEMP}/telemetry"
           {
-            echo "=== UTC TIMESTAMP ==="
-            date -u +"%Y-%m-%dT%H:%M:%SZ"
-            echo "=== HOST ==="
+            date -u
             sw_vers
-            uname -a
-            sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string || true
-            echo "=== DISK BEFORE CLEANUP (df -h) ==="
-            df -h
-            echo "=== DISK BEFORE CLEANUP (df -k /) ==="
-            df -k /
-            echo "=== XCODE BUNDLES ==="
-            ls -ld /Applications/Xcode*.app || true
-            du -sh /Applications/Xcode*.app 2>/dev/null || true
-            echo "=== SIMULATOR RUNTIMES ==="
-            xcrun simctl runtime list 2>&1 || true
-            echo "=== LARGE PREINSTALLED DIRECTORIES ==="
-            du -sh \
-              /Library/Developer/CoreSimulator \
-              "$HOME/Library/Android" \
-              /usr/local/share/dotnet \
-              /Users/runner/hostedtoolcache \
-              /opt/homebrew \
-              /Library/Java/JavaVirtualMachines \
-              "/Applications/Google Chrome.app" \
-              "/Applications/Microsoft Edge.app" \
-              "/Applications/Firefox.app" \
-              2>/dev/null || true
-          } | tee "$RUNNER_TEMP/telemetry/01-baseline.txt"
+            uname -m
+            sysctl hw.ncpu hw.memsize
+            df -h /
+            ls -ld /Applications/Xcode*.app
+          } | tee "${RUNNER_TEMP}/telemetry/01-baseline.txt"
 
       - name: Select Xcode 27.3 and verify build tools
+        timeout-minutes: 8
         shell: bash
         run: |
           set -euo pipefail
           xcode_dir="/Applications/Xcode_27.3.app/Contents/Developer"
-          if [[ ! -d "$xcode_dir" ]]; then
-            echo "ERROR: Xcode 27.3 missing at $xcode_dir" >&2
+          if [[ ! -d "${xcode_dir}" ]]; then
+            echo "ERROR: Xcode 27.3 missing at ${xcode_dir}" >&2
             ls -ld /Applications/Xcode*.app >&2 || true
             exit 1
           fi
-          sudo xcode-select -s "$xcode_dir"
+          sudo xcode-select -s "${xcode_dir}"
           xcode_ver="$(xcodebuild -version)"
-          printf '%s\n' "$xcode_ver"
-          if ! grep -Fq "Xcode 27.3" <<<"$xcode_ver"; then
-            echo "ERROR: expected Xcode 27.3, got: $xcode_ver" >&2
+          printf '%s\n' "${xcode_ver}"
+          if ! grep -Fq "Xcode 27.3" <<<"${xcode_ver}"; then
+            echo "ERROR: expected Xcode 27.3, got: ${xcode_ver}" >&2
             exit 1
           fi
           sdk="$(xcrun --show-sdk-path)"
           cc_bin="$(xcrun -f clang)"
-          echo "SDK=$sdk"
-          echo "CC=$cc_bin"
-          "$cc_bin" --version
+          echo "SDK=${sdk}"
+          echo "CC=${cc_bin}"
+          "${cc_bin}" --version
           python3 -I -c 'import sys, tomllib; print("python3:", sys.version)'
-          ls -ld /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk \
-            /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9 || true
+          # Use the recipe's pins for LLDB and for the installed drivers.
+          # shellcheck source=clang-p2996/lib.sh
+          source "${GITHUB_WORKSPACE}/clang-p2996/lib.sh"
+          "$(set -e; pin darwin.python_framework)/$(set -e; pin darwin.python_executable)" --version
+          test -d "$(set -e; pin darwin.runtime_sdk)"
 
           # Guard against actions/runner-images#15460 (Homebrew CMake bottled for macOS 27.2 on macOS 27.0.1).
           if cmake --version >/dev/null 2>&1; then
@@ -129,330 +83,247 @@ jobs:
             cmake --version
           else
             echo "Preinstalled cmake failed (actions/runner-images#15460); installing Kitware CMake ${KITWARE_CMAKE_VERSION}"
-            cmake_tgz="$RUNNER_TEMP/cmake-${KITWARE_CMAKE_VERSION}-macos-universal.tar.gz"
+            cmake_tgz="${RUNNER_TEMP}/cmake-${KITWARE_CMAKE_VERSION}-macos-universal.tar.gz"
             cmake_url="https://github.com/Kitware/CMake/releases/download/v${KITWARE_CMAKE_VERSION}/cmake-${KITWARE_CMAKE_VERSION}-macos-universal.tar.gz"
-            curl --fail --location --retry 5 --retry-all-errors --show-error --silent -o "$cmake_tgz" "$cmake_url"
-            printf '%s  %s\n' "$KITWARE_CMAKE_SHA256" "$cmake_tgz" | shasum -a 256 -c -
-            mkdir -p "$RUNNER_TEMP/cmake"
-            tar -xzf "$cmake_tgz" -C "$RUNNER_TEMP/cmake"
-            rm -f "$cmake_tgz"
-            cmake_bin="$RUNNER_TEMP/cmake/cmake-${KITWARE_CMAKE_VERSION}-macos-universal/CMake.app/Contents/bin"
-            printf '%s\n' "$cmake_bin" >>"$GITHUB_PATH"
-            "$cmake_bin/cmake" --version
+            curl --fail --location --retry 5 --retry-all-errors --show-error --silent -o "${cmake_tgz}" "${cmake_url}"
+            printf '%s  %s\n' "${KITWARE_CMAKE_SHA256}" "${cmake_tgz}" | shasum -a 256 -c -
+            mkdir -p "${RUNNER_TEMP}/cmake"
+            tar -xzf "${cmake_tgz}" -C "${RUNNER_TEMP}/cmake"
+            rm -f "${cmake_tgz}"
+            cmake_bin="${RUNNER_TEMP}/cmake/cmake-${KITWARE_CMAKE_VERSION}-macos-universal/CMake.app/Contents/bin"
+            printf '%s\n' "${cmake_bin}" >>"${GITHUB_PATH}"
+            "${cmake_bin}/cmake" --version
           fi
           ninja --version
           zstd --version
 
+          # Install the universal macOS wheel without changing the runner's Python.
+          python3 -m venv "${RUNNER_TEMP}/swig"
+          echo 'swig==4.5.1 --hash=sha256:ffdde0c2ca9e35792c4416abb087029d559399aa897d362c2bcb77e80c4efc16' |
+            "${RUNNER_TEMP}/swig/bin/pip" install --no-cache-dir --only-binary=:all: --require-hashes --no-deps -r /dev/stdin
+          "${RUNNER_TEMP}/swig/bin/swig" -version
+          printf '%s\n' "${RUNNER_TEMP}/swig/bin" >>"${GITHUB_PATH}"
+
       - name: Reclaim runner disk space and measure GiB freed
-        if: ${{ env.CLEANUP_DISK == 'true' }}
+        timeout-minutes: 10
         shell: bash
         run: |
           set -euo pipefail
           avail_kib() { df -k / | awk 'NR==2 {print $4}'; }
           report_delta() {
             local label="$1" before="$2" after delta
-            after="$(avail_kib)"
-            delta="$(awk -v b="$before" -v a="$after" 'BEGIN { printf "%.2f", (a - b) / 1048576 }')"
+            after="$(set -e; avail_kib)"
+            delta="$(awk -v b="${before}" -v a="${after}" 'BEGIN { printf "%.2f", (a - b) / 1048576 }')"
             printf '%-32s avail=%.2f GiB (delta=%+.2f GiB)\n' \
-              "$label" "$(awk -v a="$after" 'BEGIN { printf "%.2f", a / 1048576 }')" "$delta"
+              "${label}" "$(awk -v a="${after}" 'BEGIN { printf "%.2f", a / 1048576 }')" "${delta}"
           }
 
-          start_kib="$(avail_kib)"
+          start_kib="$(set -e; avail_kib)"
           keep_xcode="$(python3 -I -c 'import os; print(os.path.realpath("/Applications/Xcode_27.3.app"))')"
           {
-            echo "Keeping Xcode bundle: $keep_xcode"
-            report_delta "baseline" "$start_kib"
+            echo "Keeping Xcode bundle: ${keep_xcode}"
+            report_delta "baseline" "${start_kib}"
 
             # 1. Remove unused Xcode bundles (keep Xcode 27.3 real bundle and its symlinks).
-            b="$(avail_kib)"
+            b="$(set -e; avail_kib)"
             for app in /Applications/Xcode*.app; do
-              [[ -e "$app" || -L "$app" ]] || continue
-              real="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$app")"
-              if [[ "$real" != "$keep_xcode" ]]; then
-                sudo rm -rf "$app" || true
+              [[ -e "${app}" || -L "${app}" ]] || continue
+              real="$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${app}")"
+              if [[ "${real}" != "${keep_xcode}" ]]; then
+                sudo rm -rf "${app}" || true
               fi
             done
-            report_delta "after-unused-xcodes" "$b"
+            report_delta "after-unused-xcodes" "${b}"
 
             # 2. Remove simulator devices and runtime images (matches rust-lang/rust free-disk-space-mac.sh).
-            b="$(avail_kib)"
+            b="$(set -e; avail_kib)"
             xcrun simctl shutdown all 2>/dev/null || true
             xcrun simctl delete all 2>/dev/null || true
             xcrun simctl runtime delete all 2>/dev/null || true
             for _ in $(seq 1 30); do
               rem="$(xcrun simctl runtime list -j 2>/dev/null | jq -r 'length' 2>/dev/null || echo 0)"
-              [[ "$rem" == "0" ]] && break
+              [[ "${rem}" == "0" ]] && break
               sleep 2
             done
-            report_delta "after-simulators" "$b"
+            report_delta "after-simulators" "${b}"
 
             # 3. Remove Android SDK/NDK, .NET SDKs, unused JDKs, and large browsers.
-            b="$(avail_kib)"
-            rm -rf "$HOME/Library/Android" || true
-            report_delta "after-android-sdk" "$b"
+            b="$(set -e; avail_kib)"
+            rm -rf "${HOME}/Library/Android" || true
+            report_delta "after-android-sdk" "${b}"
 
-            b="$(avail_kib)"
+            b="$(set -e; avail_kib)"
             sudo rm -rf /usr/local/share/dotnet || true
-            report_delta "after-dotnet" "$b"
+            report_delta "after-dotnet" "${b}"
 
-            b="$(avail_kib)"
+            b="$(set -e; avail_kib)"
             sudo rm -rf \
               /Library/Java/JavaVirtualMachines \
               "/Applications/Google Chrome.app" \
               "/Applications/Microsoft Edge.app" \
               "/Applications/Firefox.app" || true
-            report_delta "after-jdks-browsers" "$b"
+            report_delta "after-jdks-browsers" "${b}"
 
-            report_delta "total-reclaimed" "$start_kib"
+            report_delta "total-reclaimed" "${start_kib}"
             echo "=== DISK AFTER CLEANUP (df -h) ==="
             df -h
             echo "=== RE-VERIFY XCODE 27.3 ==="
             xcodebuild -version
             xcrun --show-sdk-path
-          } | tee "$RUNNER_TEMP/telemetry/02-after-cleanup.txt"
+          } | tee "${RUNNER_TEMP}/telemetry/02-after-cleanup.txt"
 
-      - name: Fetch pinned clang-p2996 sources and apply Darwin patches
+      - name: Create a job-local signing identity for LLDB debugserver
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "${RUNNER_TEMP}"
+          kc="${RUNNER_TEMP}/lldb.keychain-db"
+          # Empty password for the disposable keychain (actions/runner-images#14837).
+          security create-keychain -p "" "${kc}"
+          security set-keychain-settings -lut 21600 "${kc}"
+          security unlock-keychain -p "" "${kc}"
+          security list-keychains -d user -s "${kc}"
+          /usr/bin/openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -sha256 \
+            -keyout lldb.key -out lldb.crt -config /dev/stdin <<EOF
+          [req]
+          prompt = no
+          distinguished_name = dn
+          x509_extensions = signing
+          [dn]
+          CN = ${LLDB_CODESIGN_IDENTITY}
+          [signing]
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = critical,codeSigning
+          EOF
+          security import lldb.key -k "${kc}" -P "" -T /usr/bin/codesign
+          rm -f lldb.key
+          security import lldb.crt -k "${kc}"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign lldb.crt
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "${kc}" >/dev/null
+
+          # Fail before the long build if headless signing doesn't work.
+          echo 'int main(void) { return 0; }' | xcrun clang -x c - -o probe
+          codesign --force --timestamp=none --sign "${LLDB_CODESIGN_IDENTITY}" probe
+          codesign --verify probe
+
+      - name: Build, smoke-test and pack the full toolchain
+        id: build
+        # Bound this step, not the whole job. Keep time to upload an interrupted build.
+        timeout-minutes: 320
+        env:
+          # Force a cold compile even if a future runner image ships sccache.
+          SCCACHE_RECACHE: "1"
         shell: bash
         run: |
           set -euo pipefail
-          # shellcheck source=clang-p2996/lib.sh
-          source "$GITHUB_WORKSPACE/clang-p2996/lib.sh"
-          work="$RUNNER_TEMP/work-darwin"
-          mkdir -p "$work" "$RUNNER_TEMP/telemetry"
-          t0="$(date +%s)"
-          prepare_sources "$work" "$GITHUB_WORKSPACE/clang-p2996/patches/common" "$GITHUB_WORKSPACE/clang-p2996/patches/darwin"
-          t1="$(date +%s)"
-          printf 'phase\tseconds\nfetch_and_patch\t%d\n' "$((t1 - t0))" >"$RUNNER_TEMP/telemetry/timings.tsv"
-          du -sh "$work/src" "$work/iwyu" | tee "$RUNNER_TEMP/telemetry/03-source-sizes.txt"
-
-      - name: Configure Stage 1 (LLVM + Polly)
-        shell: bash
-        run: |
-          set -euo pipefail
-          # shellcheck source=clang-p2996/lib.sh
-          source "$GITHUB_WORKSPACE/clang-p2996/lib.sh"
-
-          case "$PROJECTS" in
-            "polly" | "polly;clang;lld" | "polly;clang;clang-tools-extra;lld") ;;
-            *) die "unsupported PROJECTS value: $PROJECTS" ;;
-          esac
-
-          jobs="${JOBS_INPUT:-$(sysctl -n hw.ncpu)}"
-          link_jobs="${LINK_JOBS_INPUT:-1}"
-          positive_int --jobs "$jobs"
-          positive_int --link-jobs "$link_jobs"
-
-          work="$RUNNER_TEMP/work-darwin"
-          build="$work/build-stage1"
-          prefix="$work/prefix/stage1"
-          telem="$RUNNER_TEMP/telemetry"
-          mkdir -p "$build" "$prefix" "$telem"
-
-          sdk="$(xcrun --show-sdk-path)"
-          target="$(pin darwin.deployment_target)"
-
-          extra_clang_args=()
-          if [[ ";$PROJECTS;" == *";clang;"* ]]; then
-            extra_clang_args+=(
-              -DCLANG_LINK_CLANG_DYLIB=ON
-              -DCLANG_DEFAULT_CXX_STDLIB=libc++
-              -DCLANG_INCLUDE_TESTS=OFF
-            )
-          fi
-
-          t0="$(date +%s)"
-          cmake -S "$work/src/llvm" -B "$build" \
-            -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            "-DCMAKE_INSTALL_PREFIX=$prefix" \
-            -DCMAKE_C_COMPILER="$(xcrun -f clang)" \
-            -DCMAKE_CXX_COMPILER="$(xcrun -f clang++)" \
-            -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            "-DCMAKE_OSX_DEPLOYMENT_TARGET=$target" \
-            "-DCMAKE_OSX_SYSROOT=$sdk" \
-            "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local" \
-            "-DCMAKE_INSTALL_RPATH=@loader_path/../lib" \
-            "-DLLVM_ENABLE_PROJECTS=$PROJECTS" \
-            "-DLLVM_TARGETS_TO_BUILD=AArch64;X86" \
-            -DLLVM_ENABLE_ASSERTIONS=ON \
-            -DLLVM_INSTALL_UTILS=ON \
-            -DLLVM_BUILD_LLVM_DYLIB=ON \
-            -DLLVM_LINK_LLVM_DYLIB=ON \
-            -DLLVM_INSTALL_TOOLCHAIN_ONLY=OFF \
-            -DLLVM_ENABLE_ZSTD=OFF \
-            -DLLVM_ENABLE_LIBXML2=OFF \
-            -DLLVM_ENABLE_LIBEDIT=OFF \
-            -DLLVM_INCLUDE_TESTS=OFF \
-            -DLLVM_INCLUDE_EXAMPLES=OFF \
-            -DLLVM_INCLUDE_BENCHMARKS=OFF \
-            -DLLVM_INCLUDE_DOCS=OFF \
-            "-DLLVM_FORCE_VC_REPOSITORY=$(pin source.repository)" \
-            "-DLLVM_FORCE_VC_REVISION=$COMMIT" \
-            "-DLLVM_PARALLEL_COMPILE_JOBS=$jobs" \
-            "-DLLVM_PARALLEL_LINK_JOBS=$link_jobs" \
-            ${extra_clang_args[@]+"${extra_clang_args[@]}"} \
-            2>&1 | tee "$telem/cmake-configure.log"
-          t1="$(date +%s)"
-          printf 'configure\t%d\n' "$((t1 - t0))" >>"$telem/timings.tsv"
-
-      - name: Build, install, and measure Stage 1 with 15 s telemetry
-        timeout-minutes: 300
-        shell: bash
-        run: |
-          set -euo pipefail
-          # shellcheck source=clang-p2996/lib.sh
-          source "$GITHUB_WORKSPACE/clang-p2996/lib.sh"
-
-          jobs="${JOBS_INPUT:-$(sysctl -n hw.ncpu)}"
-          positive_int --jobs "$jobs"
-
-          work="$RUNNER_TEMP/work-darwin"
-          build="$work/build-stage1"
-          prefix="$work/prefix/stage1"
-          telem="$RUNNER_TEMP/telemetry"
-          export ZERO_AR_DATE=1
-
-          # Background 15-second disk/memory/swap sampler; stopped automatically on exit.
-          sampler_log="$telem/resource-samples.tsv"
-          printf 'utc\tdf_avail_mib\tdf_used_mib\twork_mib\tswap_used\ttop_rss_kib\ttop_proc\tactive_cc_ld\n' >"$sampler_log"
+          work="${RUNNER_TEMP}/work-darwin"
+          telem="${RUNNER_TEMP}/telemetry"
+          mkdir -p "${work}"
+          date +%s >"${telem}/start"
+          samples="${telem}/resource-samples.tsv"
+          printf 'utc\tdf_avail_mib\tdf_used_mib\twork_mib\tswap_used\ttop_rss_kib\ttop_proc\tactive_cc_ld\n' >"${samples}"
           (
             while true; do
-              utc="$(date -u +%H:%M:%SZ)"
-              read -r used_k avail_k < <(df -k / | awk 'NR==2 {print $3, $4}')
-              work_k="$( (du -sk "$work" 2>/dev/null || true) | awk '{k = $1} END {print k + 0}')"
-              swap_u="$(sysctl -n vm.swapusage 2>/dev/null | sed -n 's/.*used = \([^ ]*\).*/\1/p' || echo "?")"
-              read -r top_rss top_proc < <(ps -axo rss=,comm= | sort -rn | head -n 1 || echo "0 ?")
-              cc_cnt="$( (pgrep -f '(clang|ld|ninja|llvm-tblgen)' 2>/dev/null || true) | wc -l | tr -d ' ')"
-              printf '%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n' \
-                "$utc" "$((avail_k / 1024))" "$((used_k / 1024))" "$((work_k / 1024))" \
-                "${swap_u:-?}" "${top_rss:-0}" "${top_proc:-?}" "${cc_cnt:-0}" >>"$sampler_log"
+              read -r used avail < <(df -k / | awk 'NR==2 {print $3, $4}')
+              size="$( (du -sk "${work}" 2>/dev/null || true) | awk 'END { print $1 + 0 }')"
+              swap="$(sysctl -n vm.swapusage | awk '{for(i=1;i<=NF;i++) if($i=="used") print $(i+2)}')"
+              ps -axo rss=,comm= | awk -v utc="$(date -u +%FT%TZ)" \
+                -v free="$((avail / 1024))" -v used="$((used / 1024))" -v size="$((size / 1024))" -v swap="${swap}" '
+                  $1 > peak { peak=$1; proc=$2 }
+                  /clang|\/ld$|ninja|llvm-tblgen/ { count++ }
+                  END { OFS="\t"; print utc,free,used,size,swap,peak,proc,count+0 }
+                ' >>"${samples}"
               sleep 15
             done
           ) &
-          sampler_pid=$!
-          cleanup_sampler() {
-            kill "$sampler_pid" 2>/dev/null || true
-            wait "$sampler_pid" 2>/dev/null || true
-            if [[ -f "$build/.ninja_log" ]]; then
-              cp "$build/.ninja_log" "$telem/stage1.ninja_log" || true
-            fi
-          }
-          trap cleanup_sampler EXIT
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true; wait "${sampler}" 2>/dev/null || true' EXIT
 
-          t0="$(date +%s)"
-          build_rc=0
-          /usr/bin/time -l ninja -C "$build" -j"$jobs" 2>"$telem/ninja-build-rusage.txt" || build_rc=$?
-          t1="$(date +%s)"
-          printf 'build\t%d\n' "$((t1 - t0))" >>"$telem/timings.tsv"
-          tail -n 60 "$telem/ninja-build-rusage.txt" >&2 || true
-          [[ "$build_rc" -eq 0 ]] || exit "$build_rc"
+          # The recipe runs smoke.sh before pack.sh and writes the checked manifest.
+          /usr/bin/time -l clang-p2996/build-darwin.sh \
+            --work "${work}" --out "${RUNNER_TEMP}/out" --link-jobs 1 --flang-jobs 1 \
+            2> >(tee "${telem}/build-stderr.txt" >&2)
+          test -s "${RUNNER_TEMP}"/out/*.tar.zst
+          test -s "${RUNNER_TEMP}"/out/*.manifest.json
+          kill -0 "${sampler}"
 
-          t0="$(date +%s)"
-          install_rc=0
-          /usr/bin/time -l ninja -C "$build" -j"$jobs" install 2>"$telem/ninja-install-rusage.txt" || install_rc=$?
-          t1="$(date +%s)"
-          printf 'install\t%d\n' "$((t1 - t0))" >>"$telem/timings.tsv"
-          tail -n 40 "$telem/ninja-install-rusage.txt" >&2 || true
-          [[ "$install_rc" -eq 0 ]] || exit "$install_rc"
-
-          # Verify Stage-1 handoff outputs exist and run.
-          test -x "$prefix/bin/llvm-tblgen"
-          test -x "$prefix/bin/opt"
-          test -f "$prefix/lib/cmake/llvm/LLVMConfig.cmake"
-          test -f "$prefix/lib/libLLVM.dylib"
-          "$prefix/bin/opt" --version
-          if [[ ";$PROJECTS;" == *";clang;"* ]]; then
-            test -x "$prefix/bin/clang"
-            test -f "$prefix/lib/cmake/clang/ClangConfig.cmake"
-            test -f "$prefix/lib/libclang-cpp.dylib"
-            "$prefix/bin/clang" --version
-          fi
-
-          # Measure compressed handoff tarball size (zstd -3 for fast inter-job transfer), then discard.
-          t0="$(date +%s)"
-          COPYFILE_DISABLE=1 tar -C "$work/prefix" -cf - stage1 | zstd -3 -T0 -q -f -o "$work/stage1.tar.zst"
-          t1="$(date +%s)"
-          printf 'compress_zstd3\t%d\n' "$((t1 - t0))" >>"$telem/timings.tsv"
-
-          {
-            echo "=== FINAL SIZES ==="
-            du -sh "$work/src" "$build" "$prefix" "$work/stage1.tar.zst"
-            ls -la "$work/stage1.tar.zst"
-            echo "=== FINAL DISK ==="
-            df -h
-          } | tee "$telem/04-final-sizes.txt"
-          rm -f "$work/stage1.tar.zst"
-
-      - name: Summarize timing, disk, and memory telemetry
+      - name: Collect Ninja log and summarize even after a step timeout
         if: ${{ always() }}
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
-          python3 -I - "$RUNNER_TEMP/telemetry" <<'PY' | tee "$RUNNER_TEMP/telemetry/summary.md" >>"$GITHUB_STEP_SUMMARY"
-          import pathlib, sys
+          cd "${RUNNER_TEMP}"
+          mkdir -p telemetry
+          date +%s >telemetry/end
+          # The build directory has a compiler-dependent suffix. Give the log a
+          # visible name because upload-artifact excludes dotfiles by default.
+          for log in work-darwin/build-*/.ninja_log; do
+            if [[ -f "${log}" ]]; then cp "${log}" telemetry/build.ninja_log; fi
+          done
+          {
+            df -h /
+            du -sh work-darwin/* out/* 2>/dev/null || true
+          } | tee telemetry/04-final-sizes.txt
+          python3 -I - <<'PY' | tee telemetry/summary.md >>"${GITHUB_STEP_SUMMARY}"
+          import csv
+          from pathlib import Path
 
-          telem = pathlib.Path(sys.argv[1])
-          print("## Darwin Stage-1 Trial Summary (`xcode-27`)\n")
-
-          timings = telem / "timings.tsv"
-          if timings.exists():
-              print("### Phase Timings\n\n| Phase | Seconds | Minutes |\n| --- | ---: | ---: |")
-              total = 0
-              for line in timings.read_text().splitlines()[1:]:
-                  parts = line.split("\t")
-                  if len(parts) == 2 and parts[1].isdigit():
-                      sec = int(parts[1])
-                      total += sec
-                      print(f"| `{parts[0]}` | {sec} | {sec / 60:.1f} |")
-              print(f"| **Total** | **{total}** | **{total / 60:.1f}** |\n")
-
-          samples = telem / "resource-samples.tsv"
+          root = Path("telemetry")
+          print("## Full Darwin trial on xcode-27\n")
+          if (root / "start").exists():
+              seconds = int((root / "end").read_text()) - int((root / "start").read_text())
+              (root / "timings.tsv").write_text(f"phase\tseconds\nrecipe\t{seconds}\n")
+              print(f"- Recipe elapsed: {seconds / 60:.1f} minutes")
+          samples = root / "resource-samples.tsv"
           if samples.exists():
-              rows = [r.split("\t") for r in samples.read_text().splitlines()[1:] if "\t" in r]
+              with samples.open() as stream:
+                  rows = [row for row in csv.reader(stream, delimiter="\t") if len(row) == 8 and row[1].isdigit()]
               if rows:
-                  min_avail = min(int(r[1]) for r in rows)
-                  max_work = max(int(r[3]) for r in rows)
-                  max_rss_kib = max(int(r[5]) for r in rows)
-                  print("### Resource Envelope (15 s sampler)\n")
-                  print(f"- Samples recorded: {len(rows)}")
-                  print(f"- Minimum free `/` space: **{min_avail / 1024:.2f} GiB**")
-                  print(f"- Peak `$WORK` disk usage: **{max_work / 1024:.2f} GiB**")
-                  print(f"- Peak single-process RSS: **{max_rss_kib / 1048576:.2f} GiB**\n")
-
-          ninja_log = telem / "stage1.ninja_log"
-          if ninja_log.exists():
-              entries = []
-              for line in ninja_log.read_text().splitlines():
-                  if not line or line.startswith("#"):
-                      continue
-                  parts = line.split("\t")
-                  if len(parts) >= 4:
-                      dur_ms = int(parts[1]) - int(parts[0])
-                      entries.append((dur_ms, parts[3]))
-              entries.sort(reverse=True)
-              total_cpu_s = sum(d for d, _ in entries) / 1000.0
-              print(f"### `.ninja_log` Breakdown ({len(entries)} steps, {total_cpu_s / 60:.1f} CPU-min)\n")
-              print("| Duration (s) | Output |\n| ---: | --- |")
-              for dur_ms, out in entries[:25]:
-                  print(f"| {dur_ms / 1000:.1f} | `{out}` |")
-              print()
-
-          for fname in ("02-after-cleanup.txt", "04-final-sizes.txt"):
-              p = telem / fname
-              if p.exists():
-                  print(f"### `{fname}`\n\n```text\n{p.read_text().strip()}\n```\n")
-          rusage = telem / "ninja-build-rusage.txt"
-          if rusage.exists():
-              tail = "\n".join(rusage.read_text().splitlines()[-30:])
-              print(f"### `ninja-build-rusage.txt` (tail)\n\n```text\n{tail}\n```\n")
+                  swap = [float(r[4][:-1]) for r in rows if r[4].endswith("M")]
+                  print(f"- Samples (15 s): {len(rows)}")
+                  print(f"- Minimum free disk: {min(int(r[1]) for r in rows) / 1024:.2f} GiB")
+                  print(f"- Peak work directory: {max(int(r[3]) for r in rows) / 1024:.2f} GiB")
+                  print(f"- Largest process RSS: {max(int(r[5]) for r in rows) / 1048576:.2f} GiB")
+                  print(f"- Peak swap: {max(swap):.1f} MiB" if swap else "- Swap unavailable")
+          log = root / "build.ninja_log"
+          if log.exists():
+              entries = sum(1 for line in log.open() if line.count("\t") >= 4)
+              print(f"- Ninja outputs recorded: {entries}")
           PY
 
-      - name: Upload Stage-1 telemetry artifacts
+      - name: Delete the temporary signing identity
+        if: ${{ always() }}
+        shell: bash
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}"
+          rm -f lldb.key
+          rc=0
+          if [[ -f lldb.crt ]]; then sudo security remove-trusted-cert -d lldb.crt || rc=$?; fi
+          if [[ -f lldb.keychain-db ]]; then security delete-keychain "${RUNNER_TEMP}/lldb.keychain-db"; fi
+          exit "${rc}"
+
+      - name: Upload measurements
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: darwin-stage1-trial-telemetry-${{ strategy.job-index }}
+          name: darwin-telemetry-${{ github.run_attempt }}
           path: ${{ runner.temp }}/telemetry
-          retention-days: 14
-          if-no-files-found: warn
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Upload the trial archive and manifest
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: darwin-trial-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/out/*.tar.zst
+            ${{ runner.temp }}/out/*.manifest.json
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
