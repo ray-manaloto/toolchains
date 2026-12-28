@@ -1,0 +1,23 @@
+// hk configuration: https://hk.jdx.dev/configuration
+// hk-config v3.2.1, pinned to the commit in both lines.
+amends
+  "hk:/git/github.com/ray-manaloto/hk-config@3dd72e7212b6592797c04aa07b8301471db7b430/presets.pkl"
+
+import
+  "hk:/git/github.com/ray-manaloto/hk-config@3dd72e7212b6592797c04aa07b8301471db7b430/helpers.pkl"
+
+hooks {
+  // Without it, `hk check --all` fails, and so does the local gate of `shipkit pr ship`.
+  ["check"] {
+    steps {}
+  }
+  // Compares the pushed commits with main, so it has nothing to do in the other hooks.
+  ["pre-push"] {
+    steps {
+      ["script-reuse"] = (helpers.lintSteps()["script-reuse"]) {
+        // clang-p2996/lib.sh is shared code too.
+        env { ["SCRIPT_REUSE_LIBRARY"] = #"(^|/)libs?(/|\.sh$)"# }
+      }
+    }
+  }
+}
