@@ -1,0 +1,31 @@
+name: Watch Bloomberg p2996
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+
+permissions: {}
+
+concurrency:
+  group: watch-p2996
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Check the Bloomberg branch
+    if: ${{ github.repository == 'ray-manaloto/toolchains' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # Dispatch publish.yml on main only when the upstream SHA changes.
+    steps:
+      - name: Checkout release policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the published compiler with Bloomberg's p2996 branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB ci/p2996.py watch
