@@ -23,9 +23,10 @@ Every 15 minutes, the watcher compares the full upstream SHA with the Linux amd6
 
 The release tag identifies the recipe revision. Each clean checkout sets only `source.commit` and `tool.version` in `pins.toml` for that run. The three published manifests record the effective pins. No bot writes to `main` or changes consumer pins.
 
-- Read-only jobs build natively on `ubuntu-26.04`, `ubuntu-26.04-arm` and `xcode-27`. Each runs `smoke.sh` before packing and again on the extracted archive. Linux mounts only the extracted files and recipe in the build image for the second check. The Mac moves the original build tree out of reach.
-- A fresh job recomputes each manifest from the recipe and archive. Signing requires all three matches. Publication requires the signed bundle, all six files, an unused tag and current recipe and upstream heads. The publisher uploads to an explicit draft, checks the tag and both heads again, then publishes that attempt’s draft by ID. A failure leaves earlier releases available. An interrupted upload can leave a draft. Check the run link in its notes and the release state before retrying.
-- [The retry policy](.github/workflows/retry-macos.yml) retries failed jobs only when GitHub confirms it could not assign a Mac. It stops at six attempts. A build failure needs diagnosis. The watcher checks the last 100 main dispatches and skips the same source and recipe pair. Rerun the failed jobs while the three-day artifacts are available, or rerun all jobs. A fix on `main` makes an unpublished tip eligible again.
+- Read-only jobs build natively on `ubuntu-26.04`, `ubuntu-26.04-arm` and `xcode-27`. Each runs `smoke.sh` before packing. Linux tests the extracted archive in the build image with only the extracted files and recipe mounted. The full Mac build runs in one job.
+- A fresh job recomputes all three manifests. A second, read-only Mac checks out the smoke tests and runs them on the extracted Mac archive from that verified distribution. Signing requires these checks to pass and uses the same artifact ID.
+- Publication requires the signed bundle, all six files and an unused tag. The publisher checks the tag and both branch heads before and after uploading to a draft, then publishes that attempt’s draft by ID. A branch can still move between the final check and publication. A failure leaves earlier releases available. An interrupted upload can leave a draft. Check the run link in its notes and the release state before retrying.
+- [The retry policy](.github/workflows/retry-macos.yml) retries failed jobs only when GitHub confirms it could not assign a Mac. It stops at six attempts. A build failure needs diagnosis. The watcher checks all available pages of dispatch history for `main` and skips the same source and recipe pair. Rerun the failed jobs while the three-day artifacts are available, or rerun all jobs. A fix on `main` makes an unpublished tip eligible again.
 
 The default branch must have scheduling enabled. The built-in GitHub token needs permission to dispatch and retry workflows, publish tags and releases, and create attestations. The signer uses GitHub OIDC. No repository secret or personal signing identity is required. A public repository with 60 days of inactivity may need [scheduling re-enabled](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule).
 
@@ -57,15 +58,25 @@ Prerequisites: Docker (a daemon on the same machine) and Python 3.11+ for Linux;
 
 ### Publishing a local draft
 
-1. Build all three platforms from one checkout into a fresh `--out`. Test each extracted archive. Create a draft release `clang-p2996-v<version>` and upload the three `*.tar.zst` archives and their matching `*.manifest.json` files. Use a new version and tag for a rebuild. The watcher needs the released source SHA even for a manual rebuild.
-2. Point the draft at the commit that will run the workflow: `gh release edit <tag> --target <sha-of-main>`.
-3. Leave `source` empty. Run the workflow from `main` with inputs `tool=clang-p2996`, `tag=<tag>`, `version=<version>` and `bin` set to the space-separated `bin` list in `pins.toml`:
+1. For a rebuild, find the highest published `clang-p2996-v<version>` by numeric version and assign its tag to `published_tag`. Automatic releases leave the pins on `main` unchanged. Read the full source SHA from that release’s Linux amd64 manifest.
+
+   ```sh
+   gh release download "$published_tag" --pattern 'clang-p2996-*-linux-amd64.manifest.json' --output - |
+     jq -er '.source.commit // .commit'
+   ```
+
+2. Before building, set `source.commit` in your local `clang-p2996/pins.toml` to that SHA and set `tool.version` to the new version with the rebuild number incremented. The publisher rejects a source behind or divergent from the highest published version.
+3. Build all three platforms with those pins into a fresh `--out`. Test each extracted archive. Create a draft release `clang-p2996-v<version>` and upload the three `*.tar.zst` archives and their matching `*.manifest.json` files. Use the new version throughout.
+4. Point the draft at the commit that will run the workflow with `gh release edit <tag> --target <sha-of-main>`.
+5. Leave `source` empty. Run the workflow from `main` with inputs `tool=clang-p2996`, `tag=<tag>`, `version=<version>` and `bin` set to the space-separated `bin` list in `pins.toml`.
 
    ```sh
    gh workflow run publish.yml --ref main -f tool=clang-p2996 -f tag=clang-p2996-v<version> \
      -f version=<version> \
      -f bin='clang clang++ clangd clang-tidy clang-format lldb lldb-dap include-what-you-use flang mlir-opt opt llvm-bolt'
    ```
+
+If publication failed after uploading the signed bundle, confirm the release is still a draft and rerun only the failed jobs. The publisher reuses a complete upload with the same SHA-256 digest. It stops if the bundle differs or its digest is unavailable.
 
 ### What the build deliberately does
 

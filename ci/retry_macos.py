@@ -49,6 +49,7 @@ def retry(run, api, label):
             not in (
                 "Stage local draft",
                 "Verify archives",
+                "Test verified Mac archive",
                 "Sign archives",
                 "Publish release",
             )

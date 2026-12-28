@@ -60,7 +60,17 @@ class ReleaseTests(unittest.TestCase):
         if "/releases?" in args[1]:
             return "\n".join(self.tags)
         if "/workflows/publish.yml/runs?" in args[1]:
-            return json.dumps({"workflow_runs": self.runs})
+            runs = [
+                {"event": "workflow_dispatch", "head_branch": "main", **r}
+                for r in self.runs
+            ]
+            pages = [
+                {"workflow_runs": runs[start : start + 100]}
+                for start in range(0, max(1, len(runs)), 100)
+            ]
+            if "--paginate" not in args:
+                pages = pages[:1]
+            return json.dumps(pages if "--slurp" in args else pages[0])
         self.fail(args)
 
     def test_latest_only_and_pin_isolation(self):
@@ -115,6 +125,40 @@ class ReleaseTests(unittest.TestCase):
         ]
         p2996.watch(RECIPE)
         self.assertEqual(len(self.sent), 1)
+
+    def test_failure_on_either_side_of_a_page_break_is_not_retried(self):
+        other = {"display_title": "Publish local draft", "status": "completed"}
+        failed = {
+            "display_title": "Build clang-p2996 " + NEW,
+            "head_sha": "d" * 40,
+            "status": "completed",
+            "conclusion": "failure",
+        }
+        for position in (100, 101):
+            with self.subTest(position=position):
+                self.runs = [other] * (position - 1) + [failed]
+                p2996.watch(RECIPE)
+                self.assertEqual(self.sent, [])
+
+    def test_only_main_dispatches_hold_the_watcher(self):
+        self.runs = [
+            {"head_branch": "trial", "status": "queued"},
+            {"event": "pull_request", "status": "in_progress"},
+        ]
+        p2996.watch(RECIPE)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_manual_rebuild_cannot_move_the_published_source_backwards(self):
+        self.tags.append("clang-p2996-v21.20261222.1")
+        self.record = {"source": {"commit": OLD}}
+        p2996.checked_baseline(OLD)
+        p2996.checked_baseline(NEW)
+        for status in ("behind", "diverged"):
+            with self.subTest(status=status), self.assertRaises(SystemExit):
+                self.status = status
+                p2996.checked_baseline(NEW)
+        with self.assertRaises(SystemExit):
+            p2996.checked_baseline(OLD[:8])
 
     def test_next_same_day_rebuild_is_numeric(self):
         self.tags.extend(["clang-p2996-v21.20261222.9", "clang-p2996-v21.20261222.10"])

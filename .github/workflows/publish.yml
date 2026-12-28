@@ -1,5 +1,5 @@
 # One signer for the scheduled full build and the existing manual draft path.
-# Upstream code runs only in read-only build jobs on disposable hosted VMs.
+# Upstream code runs only in read-only build and test jobs on disposable hosted VMs.
 name: publish
 run-name: ${{ inputs.source && format('Build clang-p2996 {0}', inputs.source) || format('Publish {0}', inputs.tag) }}
 
@@ -98,7 +98,7 @@ jobs:
           echo "CC=${cc_bin}"
           "${cc_bin}" --version
           python3 -I -c 'import sys, tomllib; print("python3:", sys.version)'
-          # Peak usage was 11.71 GiB, plus room for a relocated copy.
+          # Peak usage was 11.71 GiB. Leave headroom for future changes.
           free_kib="$(df -k / | awk 'NR==2 {print $4}')"
           ((free_kib >= 18 * 1024 * 1024)) || { echo "Need 18 GiB free on the Mac" >&2; exit 1; }
           # Use the recipe's pins for LLDB and for the installed drivers.
@@ -183,7 +183,8 @@ jobs:
             *) exit 1 ;;
           esac
 
-      - name: Smoke-test the relocated archive
+      - name: Smoke-test the relocated Linux archive
+        if: ${{ runner.os == 'Linux' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -194,16 +195,10 @@ jobs:
           dest="${RUNNER_TEMP}/relocated"
           mkdir "${dest}"
           zstd -dc "${RUNNER_TEMP}/out/${stem}.tar.zst" | tar -xf - -C "${dest}"
-          if [[ "${PLATFORM}" == darwin-arm64 ]]; then
-            # An absolute path into the build tree must fail here, just as it would on another Mac.
-            mv "${RUNNER_TEMP}/work" "${RUNNER_TEMP}/built"
-            clang-p2996/smoke.sh "${dest}/${stem}"
-          else
-            # Use the build image's matching libpython and C++ runtime.
-            docker run --rm --network none -e container=docker --user "$(id -u):$(id -g)" \
-              -v "${dest}:/relocated:ro" -v "${PWD}/clang-p2996:/recipe:ro" \
-              "clang-p2996-build:${PLATFORM#linux-}" /recipe/smoke.sh "/relocated/${stem}"
-          fi
+          # Use the build image's matching libpython and C++ runtime.
+          docker run --rm --network none -e container=docker --user "$(id -u):$(id -g)" \
+            -v "${dest}:/relocated:ro" -v "${PWD}/clang-p2996:/recipe:ro" \
+            "clang-p2996-build:${PLATFORM#linux-}" /recipe/smoke.sh "/relocated/${stem}"
       - name: Upload only the tested archive and manifest
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -263,6 +258,37 @@ jobs:
           compression-level: 0
           retention-days: 3
 
+  smoke-mac:
+    name: Test verified Mac archive
+    needs: verify
+    runs-on: xcode-27
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the smoke tests on a fresh Mac
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the same distribution the signer will use
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.verify.outputs.dist || '0' }}
+          merge-multiple: true
+          path: dist
+      - name: Smoke-test the verified archive without the build tree
+        env:
+          SOURCE: ${{ inputs.source }}
+          DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+        run: |
+          set -euo pipefail
+          xcrun --show-sdk-path
+          stem="clang-p2996-${SOURCE:0:8}-darwin-arm64"
+          dest="${RUNNER_TEMP}/relocated"
+          mkdir "${dest}"
+          zstd -dc "dist/${stem}.tar.zst" | tar -xf - -C "${dest}"
+          clang-p2996/smoke.sh "${dest}/${stem}"
+
   stage:
     name: Stage local draft
     if: ${{ github.ref == 'refs/heads/main' && inputs.source == '' }}
@@ -270,6 +296,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       dist: ${{ steps.upload.outputs.artifact-id }}
+      source: ${{ steps.download.outputs.source }}
     permissions:
       contents: write # Only a token with push access can download a draft.
     steps:
@@ -290,10 +317,12 @@ jobs:
           # The signed source commit must be the commit the tag will point at.
           [[ "${target}" == "${GITHUB_SHA}" ]] || { echo "draft target ${target} != workflow commit ${GITHUB_SHA}; run: gh release edit ${TAG} --target ${GITHUB_SHA}" >&2; exit 1; }
       - name: Download the draft release's archives
+        id: download
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           TOOL: ${{ inputs.tool }}
+          VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           mkdir dist
@@ -313,10 +342,13 @@ jobs:
               source_sha="${sha}"
               [[ "${archive}" == "dist/clang-p2996-${sha:0:8}-${os_arch}.tar.zst" ]]
               digest="$(sha256sum "${archive}")"
-              jq -e --arg platform "${os_arch}" --arg file "${archive##*/}" --arg digest "${digest%% *}" \
-                '.platform == $platform and .archive.file == $file and .archive.sha256 == $digest' "${record}"
+              jq -e --arg tool "${TOOL}" --arg version "${VERSION}" --arg platform "${os_arch}" \
+                --arg file "${archive##*/}" --arg digest "${digest%% *}" \
+                '.name == $tool and .version == $version and .platform == $platform and
+                 .archive.file == $file and .archive.sha256 == $digest' "${record}"
             fi
           done
+          echo "source=${source_sha}" >>"${GITHUB_OUTPUT}"
       - name: Stage the complete draft
         id: upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -329,10 +361,10 @@ jobs:
 
   packslip:
     name: Sign archives
-    needs: [stage, verify]
+    needs: [stage, verify, smoke-mac]
     if: >-
       ${{ !cancelled() &&
-      ((inputs.source != '' && needs.verify.result == 'success') ||
+      ((inputs.source != '' && needs.verify.result == 'success' && needs.smoke-mac.result == 'success') ||
       (inputs.source == '' && needs.stage.result == 'success')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -371,13 +403,20 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [packslip, verify]
+    needs: [packslip, verify, stage]
     if: ${{ !cancelled() && needs.packslip.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write # Create a release or finish the specified draft.
     steps:
+      - name: Checkout the release policy for a manual rebuild
+        if: ${{ inputs.source == '' && inputs.tool == 'clang-p2996' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/p2996.py
+          sparse-checkout-cone-mode: false
       - name: Download the signed bundle
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -432,12 +471,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           TOOL: ${{ inputs.tool }}
+          DRAFT_SOURCE: ${{ needs.stage.outputs.source }}
         run: |
           set -euo pipefail
           bundle="packslip/packslip.${TOOL}.sigstore.json"
           test -s "${bundle}"
-          target="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,targetCommitish \
-            --jq 'select(.isDraft) | .targetCommitish')"
-          [[ "${target}" == "${GITHUB_SHA}" ]]
-          gh release upload "${TAG}" "${bundle}" --repo "${GITHUB_REPOSITORY}"
+          if [[ "${TOOL}" == clang-p2996 ]]; then
+            python3 -IB ci/p2996.py check-rebuild
+          fi
+          # A retry can find the bundle left by a successful upload and failed edit.
+          digest="$(sha256sum "${bundle}")"
+          action="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft,targetCommitish,assets |
+            jq -er --arg sha "${GITHUB_SHA}" --arg name "${bundle##*/}" --arg digest "sha256:${digest%% *}" '
+              select(.isDraft == true and .targetCommitish == $sha and (.assets | type == "array")) |
+              [.assets[] | select(.name == $name)] |
+              if length == 0 then "upload"
+              elif length == 1 and .[0].state == "uploaded" and .[0].digest == $digest then "reuse"
+              else error("Existing draft bundle is incomplete or different") end')"
+          if [[ "${action}" == upload ]]; then
+            gh release upload "${TAG}" "${bundle}" --repo "${GITHUB_REPOSITORY}"
+          fi
           gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --draft=false --latest=false

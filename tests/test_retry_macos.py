@@ -140,6 +140,7 @@ class RetryTests(unittest.TestCase):
             for name in (
                 "Stage local draft",
                 "Verify archives",
+                "Test verified Mac archive",
                 "Sign archives",
                 "Publish release",
             )
@@ -153,6 +154,23 @@ class RetryTests(unittest.TestCase):
         self.page["jobs"][-1]["conclusion"] = "skipped"
         self.page["jobs"].remove(self.job)
         self.page["total_count"] -= 1
+        self.check()
+
+    def test_only_unassigned_mac_verification_is_retried(self):
+        self.run_data.update(
+            event="workflow_dispatch",
+            head_branch="main",
+            path=".github/workflows/publish.yml",
+        )
+        self.responses["branches/main"] = self.data["branch"]
+        self.job["name"] = "Test verified Mac archive"
+        self.page["jobs"].extend(
+            {"name": name, "status": "completed", "conclusion": "skipped"}
+            for name in ("Stage local draft", "Sign archives", "Publish release")
+        )
+        self.page["total_count"] = len(self.page["jobs"])
+        self.check(expected=True)
+        self.job.update(conclusion="failure", steps=[{"name": "Smoke test"}])
         self.check()
 
     def test_trial_still_rejects_a_skipped_sibling(self):

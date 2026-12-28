@@ -18,8 +18,8 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True).strip()
 
 
-def candidate(recipe):
-    # Resolve the highest published version, including same-day rebuilds.
+def checked_baseline(new):
+    """Allow a rebuild of the highest published source or a descendant."""
     tags = gh(
         "api",
         f"repos/{REPO}/releases?per_page=100",
@@ -50,19 +50,23 @@ def candidate(recipe):
     )
     # The original release predates the recipe port and used top-level commit.
     old = manifest.get("source", manifest)["commit"]
-    tip = json.loads(gh("api", f"{UPSTREAM}/commits/p2996"))
-    new = tip["sha"]
     if not all(re.fullmatch("[a-f0-9]{40}", sha) for sha in (old, new)):
         raise SystemExit("Expected two full source commits.")
-    if old == new:
-        return {}
     if (
-        gh("api", f"{UPSTREAM}/compare/{old}...{new}?per_page=1", "--jq", ".status")
+        old != new
+        and gh("api", f"{UPSTREAM}/compare/{old}...{new}?per_page=1", "--jq", ".status")
         != "ahead"
     ):
-        raise SystemExit(
-            "Bloomberg history diverged. Check the source before releasing."
-        )
+        raise SystemExit("Source is behind or diverged from the published compiler.")
+    return latest, old
+
+
+def candidate(recipe):
+    tip = json.loads(gh("api", f"{UPSTREAM}/commits/p2996"))
+    new = tip["sha"]
+    latest, old = checked_baseline(new)
+    if old == new:
+        return {}
 
     tool = tomllib.loads(recipe)["tool"]
     major = int(tool["version"].split(".")[0])
@@ -98,20 +102,27 @@ def watch(recipe):
         print("Already published.")
         return
     # Do not turn the 15-minute poll into retries of real build failures.
-    runs = json.loads(
+    # Filter locally. GitHub caps filtered workflow history at 1,000 results.
+    pages = json.loads(
         gh(
             "api",
-            f"repos/{REPO}/actions/workflows/publish.yml/runs"
-            "?event=workflow_dispatch&branch=main&per_page=100",
+            f"repos/{REPO}/actions/workflows/publish.yml/runs?per_page=100",
+            "--paginate",
+            "--slurp",
         )
     )
-    for run in runs["workflow_runs"]:
-        if run["status"] != "completed" or (
-            run["display_title"] == "Build clang-p2996 " + request["source"]
-            and run["head_sha"] == os.environ["GITHUB_SHA"]
-        ):
-            print("Already attempted this source and recipe or a release is running.")
-            return
+    for page in pages:
+        for run in page["workflow_runs"]:
+            if run["event"] != "workflow_dispatch" or run["head_branch"] != "main":
+                continue
+            if run["status"] != "completed" or (
+                run["display_title"] == "Build clang-p2996 " + request["source"]
+                and run["head_sha"] == os.environ["GITHUB_SHA"]
+            ):
+                print(
+                    "Already attempted this source and recipe or a release is running."
+                )
+                return
     fields = [arg for k, v in request.items() for arg in ("-f", f"{k}={v}")]
     print(
         gh("workflow", "run", "publish.yml", "--repo", REPO, "--ref", "main", *fields)
@@ -142,11 +153,12 @@ def prepare(recipe, request):
 
 
 if __name__ == "__main__":
-    text = PINS.read_text()
     if sys.argv[1:] == ["watch"]:
-        watch(text)
+        watch(PINS.read_text())
     elif sys.argv[1:] == ["prepare"]:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-        PINS.write_text(prepare(text, event["inputs"]))
+        PINS.write_text(prepare(PINS.read_text(), event["inputs"]))
+    elif sys.argv[1:] == ["check-rebuild"]:
+        checked_baseline(os.environ["DRAFT_SOURCE"])
     else:
-        raise SystemExit("Expected watch or prepare.")
+        raise SystemExit("Expected watch, prepare or check-rebuild.")
