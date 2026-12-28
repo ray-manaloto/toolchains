@@ -195,6 +195,8 @@ jobs:
           mkdir "${dest}"
           zstd -dc "${RUNNER_TEMP}/out/${stem}.tar.zst" | tar -xf - -C "${dest}"
           if [[ "${PLATFORM}" == darwin-arm64 ]]; then
+            # An absolute path into the build tree must fail here, just as it would on another Mac.
+            mv "${RUNNER_TEMP}/work" "${RUNNER_TEMP}/built"
             clang-p2996/smoke.sh "${dest}/${stem}"
           else
             # Use the build image's matching libpython and C++ runtime.
@@ -403,15 +405,27 @@ jobs:
             files+=("${stem}.tar.zst" "${stem}.manifest.json")
           done
           for file in "${files[@]}"; do test -s "${file}"; done
-          refs="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq 'length')"
-          [[ "${refs}" == 0 ]] || { echo "Tag already exists" >&2; exit 1; }
-          main="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
-          tip="$(gh api repos/bloomberg/clang-p2996/commits/p2996 --jq .sha)"
-          [[ "${main}" == "${GITHUB_SHA}" && "${tip}" == "${SOURCE}" ]] || { echo "Source or recipe moved" >&2; exit 1; }
-          # With files, gh creates a draft and publishes only after every upload succeeds.
+          require_current() {
+            local refs main tip
+            refs="$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${TAG}" --jq 'length')"
+            [[ "${refs}" == 0 ]] || { echo "Tag already exists" >&2; exit 1; }
+            main="$(gh api "repos/${GITHUB_REPOSITORY}/commits/main" --jq .sha)"
+            tip="$(gh api repos/bloomberg/clang-p2996/commits/p2996 --jq .sha)"
+            [[ "${main}" == "${GITHUB_SHA}" && "${tip}" == "${SOURCE}" ]] || { echo "Source or recipe moved" >&2; exit 1; }
+          }
+          require_current
+          # An implicit gh draft can be deleted if the reply to a successful publish is lost.
+          notes="Bloomberg https://github.com/bloomberg/clang-p2996/commit/${SOURCE} built with recipe ${GITHUB_SHA}."
+          notes+=" Run https://github.com/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}."
           gh release create "${TAG}" "${files[@]}" --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" --latest=false --title "${TAG}" \
-            --notes "Bloomberg https://github.com/bloomberg/clang-p2996/commit/${SOURCE} built with recipe ${GITHUB_SHA}."
+            --draft --target "${GITHUB_SHA}" --title "${TAG}" --notes "${notes}"
+          # Bind the final write to this attempt's draft, even if another draft has the same tag.
+          draft="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json databaseId,tagName,targetCommitish,body,isDraft)"
+          id="$(jq -er --arg tag "${TAG}" --arg sha "${GITHUB_SHA}" --arg notes "${notes}" \
+            'select(.isDraft == true and .tagName == $tag and .targetCommitish == $sha and .body == $notes) | .databaseId' <<<"${draft}")"
+          [[ "${id}" =~ ^[1-9][0-9]*$ ]]
+          require_current
+          gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" --method PATCH -F draft=false -f make_latest=false --silent
       - name: Finish an explicitly supplied local draft
         if: ${{ inputs.source == '' }}
         env:
