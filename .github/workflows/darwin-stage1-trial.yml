@@ -201,6 +201,7 @@ jobs:
           rm -f lldb.key
           security import lldb.crt -k "${kc}"
           sudo security add-trusted-cert -d -r trustRoot -p codeSign lldb.crt
+          touch lldb.trusted
           security set-key-partition-list -S apple-tool:,apple: -s -k "" "${kc}" >/dev/null
 
           # Fail before the long build if headless signing doesn't work.
@@ -210,8 +211,8 @@ jobs:
 
       - name: Build, smoke-test and pack the full toolchain
         id: build
-        # Bound this step, not the whole job. Keep time to upload an interrupted build.
-        timeout-minutes: 320
+        # The build stops itself after 320 minutes. Keep a separate step backstop.
+        timeout-minutes: 330
         env:
           # Force a cold compile even if a future runner image ships sccache.
           SCCACHE_RECACHE: "1"
@@ -224,7 +225,10 @@ jobs:
           date +%s >"${telem}/start"
           samples="${telem}/resource-samples.tsv"
           printf 'utc\tdf_avail_mib\tdf_used_mib\twork_mib\tswap_used\ttop_rss_kib\ttop_proc\tactive_cc_ld\n' >"${samples}"
+          # Give each background job its own process group, including its children.
+          set -m
           (
+            set +m
             while true; do
               read -r used avail < <(df -k / | awk 'NR==2 {print $3, $4}')
               size="$( (du -sk "${work}" 2>/dev/null || true) | awk 'END { print $1 + 0 }')"
@@ -239,12 +243,38 @@ jobs:
             done
           ) &
           sampler=$!
-          trap 'kill "${sampler}" 2>/dev/null || true; wait "${sampler}" 2>/dev/null || true' EXIT
-
           # The recipe runs smoke.sh before pack.sh and writes the checked manifest.
-          /usr/bin/time -l clang-p2996/build-darwin.sh \
-            --work "${work}" --out "${RUNNER_TEMP}/out" --link-jobs 1 --flang-jobs 1 \
-            2> >(tee "${telem}/build-stderr.txt" >&2)
+          (
+            set +m
+            # Pipe only stderr and wait for tee to drain before collecting the log.
+            /usr/bin/time -l clang-p2996/build-darwin.sh \
+              --work "${work}" --out "${RUNNER_TEMP}/out" --link-jobs 1 --flang-jobs 1 \
+              2>&1 >&3 | tee "${telem}/build-stderr.txt" >&2
+          ) 3>&1 &
+          build=$!
+          step_pid=$$
+          (set +m; sleep "$((320 * 60))" && kill -ALRM "${step_pid}") &
+          timer=$!
+
+          # Actions signals only this script's PID. An explicit wait lets traps run
+          # promptly. Stop the entire build group even if its leader exits first.
+          cleanup() {
+            trap '' INT TERM ALRM
+            local group
+            for group in "${timer}" "${sampler}" "${build}"; do
+              kill -TERM -- "-${group}" 2>/dev/null || true
+            done
+            if kill -0 -- "-${build}" 2>/dev/null; then
+              sleep 2
+              kill -KILL -- "-${build}" 2>/dev/null || true
+            fi
+            wait "${timer}" "${sampler}" "${build}" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          trap 'echo "::error::Build exceeded 320 minutes"; exit 124' ALRM
+          wait "${build}"
           test -s "${RUNNER_TEMP}"/out/*.tar.zst
           test -s "${RUNNER_TEMP}"/out/*.manifest.json
           kill -0 "${sampler}"
@@ -303,7 +333,7 @@ jobs:
           cd "${RUNNER_TEMP}"
           rm -f lldb.key
           rc=0
-          if [[ -f lldb.crt ]]; then sudo security remove-trusted-cert -d lldb.crt || rc=$?; fi
+          if [[ -f lldb.trusted ]]; then sudo security remove-trusted-cert -d lldb.crt || rc=$?; fi
           if [[ -f lldb.keychain-db ]]; then security delete-keychain "${RUNNER_TEMP}/lldb.keychain-db"; fi
           exit "${rc}"
 
