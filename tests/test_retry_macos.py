@@ -13,12 +13,12 @@ class RetryTests(unittest.TestCase):
         # Projected REST responses. Nonempty step lists retain just the first
         # step. Attempts 1-4 shared the same hosted acquisition annotation.
         self.data = json.loads(Path(__file__).with_name("macos-jobs.json").read_text())
-        self.run = self.data["run"]
-        self.root = f"actions/runs/{self.run['id']}"
-        self.page = self.data["attempts"][0]
+        self.run_data = self.data["run"]
+        self.root = f"actions/runs/{self.run_data['id']}"
+        self.page: dict = self.data["attempts"][0]
         self.job = self.page["jobs"][1]
         self.responses = {
-            self.root: self.run.copy(),
+            self.root: self.run_data.copy(),
             "pulls/5": self.data["pull"],
             "branches/wt%2Fdarwin-stage1-trial": self.data["branch"],
         }
@@ -29,7 +29,10 @@ class RetryTests(unittest.TestCase):
             self.assertEqual(path, self.root + "/rerun-failed-jobs")
             return
         self.assertEqual(method, "GET")
-        if path == f"{self.root}/attempts/{self.run['run_attempt']}/jobs?per_page=100":
+        if (
+            path
+            == f"{self.root}/attempts/{self.run_data['run_attempt']}/jobs?per_page=100"
+        ):
             return self.page
         if path == f"check-runs/{self.job['id']}/annotations":
             return self.data["unassigned"]
@@ -37,7 +40,7 @@ class RetryTests(unittest.TestCase):
 
     def check(self, expected=False, label="xcode-27"):
         self.api.reset_mock()
-        retry(self.run, self.api, label)
+        retry(self.run_data, self.api, label)
         writes = [
             c for c in self.api.call_args_list if c.kwargs.get("method") == "POST"
         ]
@@ -49,22 +52,23 @@ class RetryTests(unittest.TestCase):
             with self.subTest(attempt=n):
                 self.page = page
                 self.job = next(
-                    (j for j in page["jobs"] if j["conclusion"] == "cancelled"), None
+                    (j for j in page["jobs"] if j["conclusion"] == "cancelled"),
+                    page["jobs"][0],
                 )
-                self.run.update(
+                self.run_data.update(
                     run_attempt=n, conclusion="success" if n == 5 else "failure"
                 )
-                self.responses[self.root] = self.run.copy()
+                self.responses[self.root] = self.run_data.copy()
                 self.check(expected=n < 5)
 
     def test_single_job_and_last_retry(self):
         self.page.update(total_count=1, jobs=[self.job])
-        self.run.update(run_attempt=5, conclusion="cancelled")
-        self.responses[self.root] = self.run.copy()
+        self.run_data.update(run_attempt=5, conclusion="cancelled")
+        self.responses[self.root] = self.run_data.copy()
         self.check(expected=True)
 
     def test_exhausted(self):
-        self.run["run_attempt"] = self.responses[self.root]["run_attempt"] = 6
+        self.run_data["run_attempt"] = self.responses[self.root]["run_attempt"] = 6
         with self.assertRaisesRegex(SystemExit, "6 attempts"):
             self.check()
         self.assertFalse(
@@ -106,28 +110,59 @@ class RetryTests(unittest.TestCase):
     def test_superseded_or_closed_pr(self):
         self.data["pull"]["head"]["sha"] = "a" * 40
         self.check()
-        self.data["pull"]["head"]["sha"] = self.run["head_sha"]
+        self.data["pull"]["head"]["sha"] = self.run_data["head_sha"]
         self.data["pull"]["state"] = "closed"
         self.check()
 
     def test_ambiguous_source_is_not_retried(self):
         for prs in ([], [{"number": 5}, {"number": 6}]):
-            self.run["pull_requests"] = prs
+            self.run_data["pull_requests"] = prs
             self.check()
-        self.run["event"] = "push"
+        self.run_data["event"] = "push"
         self.check()
 
     def test_manual_dispatch_tracks_the_branch(self):
-        self.run.update(event="workflow_dispatch", pull_requests=[])
-        self.responses[self.root] = self.run.copy()
+        self.run_data.update(event="workflow_dispatch", pull_requests=[])
+        self.responses[self.root] = self.run_data.copy()
         self.check(expected=True)
         self.data["branch"]["commit"]["sha"] = "b" * 40
+        self.check()
+
+    def test_publish_matrix_waits_for_a_mac(self):
+        self.run_data.update(
+            event="workflow_dispatch",
+            head_branch="main",
+            path=".github/workflows/publish.yml",
+        )
+        self.responses["branches/main"] = self.data["branch"]
+        self.page["jobs"].extend(
+            {"name": name, "status": "completed", "conclusion": "skipped"}
+            for name in (
+                "Stage local draft",
+                "Verify archives",
+                "Sign archives",
+                "Publish release",
+            )
+        )
+        self.page["total_count"] = len(self.page["jobs"])
+        self.check(expected=True)
+        self.page["jobs"][-1]["name"] = "unexpected"
+        self.check()
+        self.page["jobs"][-1].update(name="Publish release", conclusion="failure")
+        self.check()
+        self.page["jobs"][-1]["conclusion"] = "skipped"
+        self.page["jobs"].remove(self.job)
+        self.page["total_count"] -= 1
+        self.check()
+
+    def test_trial_still_rejects_a_skipped_sibling(self):
+        self.page["jobs"][0].update(name="Stage local draft", conclusion="skipped")
         self.check()
 
     def test_late_delivery_or_rerun_already_started(self):
         self.responses[self.root]["run_attempt"] += 1
         self.check()
-        self.responses[self.root] = dict(self.run, status="in_progress")
+        self.responses[self.root] = dict(self.run_data, status="in_progress")
         self.check()
 
     def test_incomplete_jobs_never_authorize_a_write(self):
