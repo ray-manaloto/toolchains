@@ -32,7 +32,8 @@ defaults:
 
 concurrency:
   group: publish-${{ inputs.tool }}
-  cancel-in-progress: false
+  # Serialize signing without letting a retry evict a pending publication.
+  queue: max
 
 jobs:
   build:

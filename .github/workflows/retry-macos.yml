@@ -1,4 +1,5 @@
-name: Retry unassigned Mac jobs
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: Retry unassigned hosted jobs
 
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] D144, expires 2027-03-31. Only default-branch code, no artifacts or PR ref in the writer.
@@ -13,30 +14,27 @@ on:
       - ".github/workflows/watch-p2996.yml"
       - "ci/p2996.py"
       - "tests/test_p2996.py"
-      - "ci/retry_macos.py"
-      - "tests/test_retry_macos.py"
-      - "tests/macos-jobs.json"
 
 permissions: {}
+
+concurrency:
+  group: retry-listener-${{ github.event.workflow_run.id || github.ref }}
+  cancel-in-progress: false
 
 defaults:
   run:
     shell: bash
 
-concurrency:
-  group: retry-macos-${{ github.event.workflow_run.id || github.ref }}
-  cancel-in-progress: false
-
 jobs:
   test:
-    name: Test release and Mac retry policies
+    name: Test release policy
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - name: Checkout policy and recorded API responses
+      - name: Checkout release policy and tests
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -45,31 +43,33 @@ jobs:
           echo 'D144 through 2027-03-31: workflow_run uses only default-branch code. The trial is registered from PR #5.'
           python3 -B -m unittest discover -s tests -v
 
-  retry:
-    name: Retry only unassigned jobs
-    if: >-
-      ${{ github.event_name == 'workflow_run' &&
-      (github.event.workflow_run.path == '.github/workflows/darwin-stage1-trial.yml' ||
-      (github.event.workflow_run.path == '.github/workflows/publish.yml' &&
-      github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main')) &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+  retry-trial:
+    name: Retry the Darwin trial
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.name == 'darwin-stage1-trial' }}
+    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
     permissions:
-      actions: write # Read attempts and rerun failed jobs of this run.
-      checks: read # Distinguish an acquisition timeout from a cancelled queue entry.
-      contents: read # Load the trusted policy and check the dispatched branch.
-      pull-requests: read # Check that the pull request still points to this head.
-    steps:
-      - name: Get only the retry policy at the default branch commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: ci/retry_macos.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Check runner assignments and the current head
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -IB ci/retry_macos.py
+      actions: write # Restart unassigned jobs.
+      checks: read # Check GitHub's acquisition annotation.
+      contents: read # Check the branch tip.
+      pull-requests: read # Check the PR head.
+      issues: write # Report an exhausted head.
+    with:
+      workflow: darwin-stage1-trial.yml
+      allow_dispatch: true
+
+  retry-publish:
+    name: Retry publication checks
+    if: >-
+      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.name == 'publish' &&
+        github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main' }}
+    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
+    permissions:
+      actions: write # Restart unassigned jobs.
+      checks: read # Check GitHub's acquisition annotation.
+      contents: read # Check the branch tip.
+      pull-requests: read # Check the PR head.
+      issues: write # Report an exhausted head.
+    with:
+      workflow: publish.yml
+      allow_dispatch: true
+      skipped: '["Build and test $\u007b\u007b matrix.platform \u007d\u007d","Stage local draft","Verify archives","Test verified Mac archive","Sign archives","Publish release"]'
