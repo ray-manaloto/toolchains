@@ -43,9 +43,10 @@ jobs:
           echo 'D144 through 2027-03-31: workflow_run uses only default-branch code. The trial is registered from PR #5.'
           python3 -B -m unittest discover -s tests -v
 
+  # Compare paths: GitHub reports a run-name as the name of the run.
   retry-trial:
     name: Retry the Darwin trial
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.name == 'darwin-stage1-trial' }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/darwin-stage1-trial.yml' }}
     uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
     permissions:
       actions: write # Restart unassigned jobs.
@@ -60,7 +61,7 @@ jobs:
   retry-publish:
     name: Retry publication checks
     if: >-
-      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.name == 'publish' &&
+      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/publish.yml' &&
         github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main' }}
     uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
     permissions:
