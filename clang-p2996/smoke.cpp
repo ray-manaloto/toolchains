@@ -1,18 +1,23 @@
+#include <cstring>
 #include <meta>
 #include <print>
-#include <cstring>
 #include <string_view>
 
-struct point { int x; int y; };
+struct point {
+  int x;
+  int y;
+};
 
 consteval std::size_t count_members() {
-  return std::meta::members_of(^^point, std::meta::access_context::unchecked()).size();
+  return std::meta::members_of(^^point, std::meta::access_context::unchecked())
+      .size();
 }
 
 int main() {
   // ^^ reflect, members_of query, [: :] splice
-  constexpr auto ms = std::define_static_array(
-      std::meta::nonstatic_data_members_of(^^point, std::meta::access_context::unchecked()));
+  constexpr auto ms =
+      std::define_static_array(std::meta::nonstatic_data_members_of(
+          ^^point, std::meta::access_context::unchecked()));
   static_assert(ms.size() == 2);
   constexpr std::size_t nsm = ms.size();
   point p{3, 4};
