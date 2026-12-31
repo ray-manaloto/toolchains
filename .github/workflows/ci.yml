@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+name: ci
+
+# No path filters: `shipkit pr ship` waits for the `ci` job (.shipkit.toml), and a workflow
+# that a filter skips would never report it. The compiler is built only by publish.yml.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Unit tests
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the release policy without a token
+        run: python3 -B -m unittest discover -s tests -v
+
+  hk:
+    name: hk check --all
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tool versions and their lock come from dotfiles-v2. This repository declares none.
+      - name: Install the tools that hk.pkl uses
+        uses: ray-manaloto/shipkit/.github/actions/setup-tools@8a186e9de321ece221f54912a6cd306a393df50c
+        with:
+          tools: betterleaks hk pkl
+      - name: Run hk
+        run: hk check --all
+
+  ci:
+    # The one check to require. GitHub counts a skipped required check as passed, so this job
+    # always runs and fails unless every needed job succeeded.
+    name: ci
+    needs: [tests, hk]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      NEEDS_RESULTS: ${{ join(needs.*.result, ' ') }}
+    steps:
+      - name: Require every needed job to succeed
+        run: |
+          read -r -a results <<< "${NEEDS_RESULTS}"
+          [[ "${#results[@]}" -gt 0 ]] || { echo "::error::no needed job results"; exit 1; }
+          for result in "${results[@]}"; do
+            [[ "${result}" == success ]] || { echo "::error::needed job result: ${result}"; exit 1; }
+          done
