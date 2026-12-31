@@ -23,7 +23,7 @@ jobs:
   retry-trial:
     name: Retry the Darwin trial
     if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/darwin-stage1-trial.yml' }}
-    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
+    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@71947bfb20d97de835cac4bc5f30409f2a2354fe
     permissions:
       actions: write # Restart unassigned jobs.
       checks: read # Check GitHub's acquisition annotation.
@@ -39,7 +39,7 @@ jobs:
     if: >-
       ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/publish.yml' &&
         github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main' }}
-    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
+    uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@71947bfb20d97de835cac4bc5f30409f2a2354fe
     permissions:
       actions: write # Restart unassigned jobs.
       checks: read # Check GitHub's acquisition annotation.
