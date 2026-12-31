@@ -1,0 +1,3 @@
+# `shipkit pr ship` waits for these checks before it reports READY.
+[ship]
+required_checks = ["ci"]

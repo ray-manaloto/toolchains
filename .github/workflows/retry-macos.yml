@@ -7,13 +7,10 @@ on:
     # arbitre ignore=^workflow "darwin-stage1-trial" specified at "workflows" of "workflow_run" event is not found
     workflows: [darwin-stage1-trial, publish]
     types: [completed]
+  # A pull request skips both jobs. GitHub still checks their calls to shipkit when it loads
+  # this file, so a wrong input or permission shows before the merge.
   pull_request:
-    paths:
-      - ".github/workflows/retry-macos.yml"
-      - ".github/workflows/publish.yml"
-      - ".github/workflows/watch-p2996.yml"
-      - "ci/p2996.py"
-      - "tests/test_p2996.py"
+    paths: [.github/workflows/retry-macos.yml]
 
 permissions: {}
 
@@ -21,28 +18,7 @@ concurrency:
   group: retry-listener-${{ github.event.workflow_run.id || github.ref }}
   cancel-in-progress: false
 
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  test:
-    name: Test release policy
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout release policy and tests
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Exercise the policy without a token
-        run: |
-          echo 'D144 through 2027-03-31: workflow_run uses only default-branch code. The trial is registered from PR #5.'
-          python3 -B -m unittest discover -s tests -v
-
   # Compare paths: GitHub reports a run-name as the name of the run.
   retry-trial:
     name: Retry the Darwin trial
