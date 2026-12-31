@@ -7,18 +7,22 @@ on:
     # arbitre ignore=^workflow "darwin-stage1-trial" specified at "workflows" of "workflow_run" event is not found
     workflows: [darwin-stage1-trial, publish]
     types: [completed]
+  # A pull request skips both jobs. GitHub still checks their calls to shipkit when it loads
+  # this file, so a wrong input or permission shows before the merge.
+  pull_request:
+    paths: [.github/workflows/retry-macos.yml]
 
 permissions: {}
 
 concurrency:
-  group: retry-listener-${{ github.event.workflow_run.id }}
+  group: retry-listener-${{ github.event.workflow_run.id || github.ref }}
   cancel-in-progress: false
 
 jobs:
   # Compare paths: GitHub reports a run-name as the name of the run.
   retry-trial:
     name: Retry the Darwin trial
-    if: ${{ github.event.workflow_run.path == '.github/workflows/darwin-stage1-trial.yml' }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/darwin-stage1-trial.yml' }}
     uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
     permissions:
       actions: write # Restart unassigned jobs.
@@ -33,7 +37,7 @@ jobs:
   retry-publish:
     name: Retry publication checks
     if: >-
-      ${{ github.event.workflow_run.path == '.github/workflows/publish.yml' &&
+      ${{ github.event_name == 'workflow_run' && github.event.workflow_run.path == '.github/workflows/publish.yml' &&
         github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main' }}
     uses: ray-manaloto/shipkit/.github/workflows/retry-unassigned.yml@8a186e9de321ece221f54912a6cd306a393df50c
     permissions:
